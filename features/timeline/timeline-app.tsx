@@ -784,7 +784,10 @@ function TimelineWorkspace() {
   }),[displayedProjects,tasks,rowPreview,completedMode,locatedTask]);
   const baseRows=useMemo<VisibleRow[]>(()=>projectGroups.flatMap<VisibleRow>(group=>{
     if(!group.tasks.length)return [{kind:"empty",project:group.project}];
-    if(collapsedProjects.has(group.project.id))return [{kind:"summary",project:group.project,tasks:group.tasks}];
+    if(collapsedProjects.has(group.project.id)){
+      const unfinished=group.tasks.filter(task=>task.status!=="已完成");
+      return unfinished.length?[{kind:"summary",project:group.project,tasks:unfinished}]:[{kind:"empty",project:group.project}];
+    }
     return [...group.rows.map(items=>({kind:"task" as const,project:group.project,task:items[0],tasks:items})),{kind:"add" as const,project:group.project}];
   }),[projectGroups,collapsedProjects]);
   const visibleRows=useMemo<VisibleRow[]>(()=>{
@@ -1361,7 +1364,7 @@ function TimelineWorkspace() {
     id: `summary-${row.project.id}`, title: row.project.name, projectIds: [row.project.id], order: {}, type: fallbackType,
     start: row.tasks.reduce((earliest, task) => task.start < earliest ? task.start : earliest, row.tasks[0].start),
     end: row.tasks.reduce((latest, task) => task.end > latest ? task.end : latest, row.tasks[0].end),
-    status: row.tasks.every(task => task.status === "已完成") ? "已完成" : row.tasks.some(task => task.status === "进行中") ? "进行中" : "未开始",
+    status: row.tasks.some(task => task.status === "进行中") ? "进行中" : "未开始",
   });
   const connectionCache=useRef(new Map<string,RenderedConnection>());
   const connections = useMemo(() => {
@@ -1898,7 +1901,7 @@ function TimelineWorkspace() {
                 <button aria-label={t("拖动整行：{0}", t(track.title))} onPointerDown={event=>startRowDrag(event,row.task,row.project.id)} onClick={event=>event.stopPropagation()} className="row-handle grid h-10 w-4 shrink-0 cursor-grab touch-none place-items-center text-slate-400"><GripVertical size={15}/></button>
                 <button onDoubleClick={()=>openTrackEditor(row.task)} className="min-w-0 flex-1 text-left" title={t("双击编辑任务轨")}><span className="task-row-name block truncate">{t(track.title)}</span><span className="row-details"><span className="category-dot" title={t(track.type)} style={{"--task-color":colors[track.type]??fallbackColor} as React.CSSProperties}/><span className="meta track-type">{t(track.type)}</span></span></button>
                 <span className="track-row-side"><button type="button" className="track-edit grid size-5 place-items-center" aria-label={t("编辑任务轨：{0}",t(track.title))} onClick={()=>openTrackEditor(row.task)}><Pencil size={12}/></button><span className="meta track-count">{row.tasks.length} {" "}{t("项")}</span></span>
-              </div>;})() : row.kind==="summary" ? <button className="h-full w-full px-4 text-left text-sm" onClick={()=>toggleProject(row.project.id)}>{t("项目摘要 ·")}{" "}{row.tasks.length} {" "}{t("项")}</button> : row.kind==="empty"&&collapsedProjects.has(row.project.id)?<button className="h-full w-full px-4 text-left text-xs text-[var(--muted-foreground)]" onClick={()=>toggleProject(row.project.id)}>{t("0 项")}</button>:<button className="add-task-link flex h-full w-full items-center gap-2 px-4 text-left text-xs" onClick={()=>addTaskToProject(row.project.id)}><Plus size={14}/>{row.kind==="add" ? t("新事项") : t("添加第一个事项")}</button>}
+              </div>;})() : row.kind==="summary" ? <button className="h-full w-full px-4 text-left text-sm" onClick={()=>toggleProject(row.project.id)}>{t("项目摘要 ·")}{" "}{row.tasks.length} {" "}{t("项")}</button> : row.kind==="empty"&&collapsedProjects.has(row.project.id)?null:<button className="add-task-link flex h-full w-full items-center gap-2 px-4 text-left text-xs" onClick={()=>addTaskToProject(row.project.id)}><Plus size={14}/>{row.kind==="add" ? t("新事项") : t("添加第一个事项")}</button>}
             </div>;
           })}{taskColumnDivider()}
         </div>
