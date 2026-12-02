@@ -10,10 +10,11 @@ export function projectTasksToTodo(tasks:Task[]):InboxItem[]{
   }));
 }
 
-export function reconcileTodoList(tasks:Task[],edges:Dependency[],items:InboxItem[],today:string){
+export function reconcileTodoList(tasks:Task[],edges:Dependency[],items:InboxItem[],today:string,editableIds = new Set(tasks.map(task=>task.id))){
   const projections=new Map(items.filter(item=>item.taskId).map(item=>[item.taskId!,item]));
-  const removed=new Set(tasks.filter(task=>!projections.has(task.id)).map(task=>task.id));
+  const removed=new Set(tasks.filter(task=>editableIds.has(task.id)&&!projections.has(task.id)).map(task=>task.id));
   const nextTasks=tasks.filter(task=>!removed.has(task.id)).map(task=>{
+    if(!editableIds.has(task.id))return task;
     const item=projections.get(task.id)!;
     const status=item.done?"已完成":task.end<today?"进行中":task.start>today?"未开始":"进行中";
     return {...task,title:item.text,urgency:item.urgency,todoKind:item.kind,status} as Task;

@@ -1,3 +1,4 @@
+import {visibleProjectTasks,changeArchiveState} from "../lib/domain/project-archive.ts";
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {projectTasksToTodo,reconcileTodoList} from '../lib/domain/todo-projection.ts';
@@ -18,4 +19,18 @@ test('deleting a timeline projection deletes the same task and its relationships
   const result=reconcileTodoList(tasks,edges,[],'2026-09-16');
   assert.deepEqual(result.tasks,[]);
   assert.deepEqual(result.edges,[]);
+});
+
+test("editing visible todos preserves archived tasks and dependencies",()=>{
+  const project={id:"p1",name:"Archived",color:"red",archivedAt:"2026-12-01"};
+  const shared={...tasks[0],id:"shared",projectIds:["p1","active"]};
+  const unclassified={...tasks[0],id:"inbox",projectIds:[]};
+  const all=[...tasks,shared,unclassified];
+  const visible=visibleProjectTasks(all,[project]);
+  assert.deepEqual(visible,[shared,unclassified]);
+  const edge:Dependency={id:"link",source:{taskId:"task-1",day:0,side:"bottom"},target:{taskId:"shared",day:0,side:"top"}};
+  const result=reconcileTodoList(all,[edge],projectTasksToTodo(visible),"2026-12-02",new Set(visible.map(item=>item.id)));
+  assert.deepEqual(result.tasks[0],tasks[0]);
+  assert.deepEqual(result.edges,[edge]);
+  assert.deepEqual(visibleProjectTasks(all,[changeArchiveState(project,false)]),all);
 });

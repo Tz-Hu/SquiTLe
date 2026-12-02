@@ -42,3 +42,19 @@ test("document merge remaps dependencies to the retained duplicate task",()=>{
   assert(edges.some(edge=>edge.source.taskId===retained.id&&edge.target.taskId==="local-target"));
   assert(edges.some(edge=>edge.source.taskId==="remote-source"&&edge.target.taskId===retained.id));
 });
+
+test("archive and restore survive edits from a stale device in either merge direction",()=>{
+  const project={id:"project-a",name:"Project A",color:"#123456"};
+  const archivedAt="2026-09-23T10:00:00.000Z";
+  const archived={...project,archivedAt,archiveChangedAt:archivedAt};
+  const restored={...project,archivedAt:null,archiveChangedAt:"2026-09-23T10:30:00.000Z"};
+  for(const [state,stale] of [[archived,project],[restored,archived]] as const){
+    const first=document(state.archiveChangedAt,[task("a","Original")],{projects:[state]});
+    const second=document("2026-09-23T11:00:00.000Z",[task("a","Edited")],{projects:[stale]});
+    for(const [left,right] of [[first,second],[second,first]]){
+      const {data}=mergeScheduleDocuments(left,right,"device").document;
+      assert.deepEqual(data.projects,[state]);
+      assert.equal((data.tasks[0] as ReturnType<typeof task>).title,"Edited");
+    }
+  }
+});

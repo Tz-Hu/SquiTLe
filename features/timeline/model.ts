@@ -5,7 +5,8 @@ import type { Dependency, Port, Task } from "@/lib/domain/schedule";
 import type { TaskTrack } from "@/lib/domain/tracks";
 import type { Point } from "@/features/timeline/dependency-routing";
 
-export type Project = { id: string; name: string; color: string };
+import type { Project } from "@/lib/domain/project-archive";
+export type { Project } from "@/lib/domain/project-archive";
 export type VisibleRow =
   | { kind: "task"; project: Project; task: Task; tasks: Task[] }
   | { kind: "add"; project: Project }

@@ -2,7 +2,7 @@ import {hasCycle,type Dependency,type Task,type TaskOutput} from "../domain/sche
 import {reconcileTracks,type TaskTrack} from "../domain/tracks.ts";
 import {advanceScheduleDocument,migratePersistedState,type PersistedState,type ScheduleDocument} from "../persistence/persistence.ts";
 
-type Project={id:string;name:string;color:string};
+import type {Project} from "../domain/project-archive";
 type InboxItem={id:string;text:string;date?:string;endDate?:string;taskId?:string;[key:string]:unknown};
 
 export type DocumentMergeStats={totalTasks:number;addedTasks:number;deduplicatedTasks:number};
@@ -43,7 +43,14 @@ export function mergeScheduleDocuments(
   const projectByName=new Map(projects.map(project=>[normalized(project.name),project]));
   for(const project of otherState.projects as Project[]){
     const existing=projects.find(item=>item.id===project.id)??projectByName.get(normalized(project.name));
-    if(existing){projectIdMap.set(project.id,existing.id);continue;}
+    if(existing){
+      if((project.archiveChangedAt ?? "") > (existing.archiveChangedAt ?? "")){
+        existing.archivedAt = project.archivedAt;
+        existing.archiveChangedAt = project.archiveChangedAt;
+      }
+      projectIdMap.set(project.id,existing.id);
+      continue;
+    }
     const copy={...project};projects.push(copy);projectIdMap.set(copy.id,copy.id);projectByName.set(normalized(copy.name),copy);
   }
 

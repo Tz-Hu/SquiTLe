@@ -1,4 +1,5 @@
 "use client";
+import {changeArchiveState,visibleProjectTasks} from "@/lib/domain/project-archive";
 import {LocalEditTracker,sharedState,sameSyncDocument} from "@/lib/sync/local-edit-tracker";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -6,7 +7,7 @@ import { addDays, addMonths, startOfMonth, differenceInCalendarDays, format, sta
 import { zhCN, enUS } from "date-fns/locale";
 import {useLocale} from "@/components/providers/locale-provider";
 import {visibleMonthSegment} from "@/lib/presentation/calendar-header";
-import { ChevronDown, ChevronLeft, ChevronRight, Circle, Cloud, Diamond, GripVertical, Link2, Plus, RefreshCw, Settings, Sun, Moon, Monitor, X, CircleHelp, Ellipsis, Globe, HardDrive, Download, Upload, ExternalLink, Copy, Pencil, Trash2, BookOpen, Check } from "lucide-react";
+import { Archive, Bell, Mail, ChevronDown, ChevronLeft, ChevronRight, Circle, Cloud, Diamond, GripVertical, Link2, Plus, RefreshCw, Settings, Sun, Moon, Monitor, X, CircleHelp, Ellipsis, Globe, HardDrive, Download, Upload, ExternalLink, Copy, Pencil, Trash2, BookOpen, Check } from "lucide-react";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -97,6 +98,8 @@ const appearancePresetLabels:Record<keyof typeof appearancePresetValues,Array<[s
 function PresetTabs({value,options,onChange}:{value:string|number;options:Array<[string,string|number]>;onChange:(value:string)=>void}){
   return <Tabs className="settings-preset-control" value={String(value)} onValueChange={onChange}><TabsList>{options.map(([label,option])=><TabsTrigger key={String(option)} value={String(option)}>{label}</TabsTrigger>)}</TabsList></Tabs>;
 }
+const feedbackEmail = "tzhu_sh@163.com";
+
 export function TimelineApp() {
   const hydrated=useSyncExternalStore(subscribeToHydration,()=>true,()=>false);
   if(!hydrated)return <main aria-busy="true" className="grid min-h-screen place-items-center bg-[var(--background)] text-[var(--foreground)]"><span className="toolbar-wordmark" aria-label="SquiTLe">SquiTLe</span></main>;
@@ -109,6 +112,17 @@ function TimelineWorkspace() {
   const displayWorkType=(type:string)=>t(type);
   const [history, setHistory] = useState(() => {const tasks=initialTasks();return historyOf<Schedule>({ projects: initialProjects(), tasks, edges: initialEdges(), tracks:tracksFromTasks(tasks), inbox:[] });});
   const { projects, tasks, edges, tracks, inbox } = history.present;
+  const activeProjects = useMemo(() => projects.filter(project => !project.archivedAt), [projects]);
+  const archivedProjects = useMemo(() => projects.filter(project => project.archivedAt)
+    .sort((a,b) => b.archivedAt!.localeCompare(a.archivedAt!)), [projects]);
+  const activeTasks = useMemo(() => visibleProjectTasks(tasks,projects), [tasks,projects]);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveUndo, setArchiveUndo] = useState<{timelineId:string; project:Project} | null>(null);
+  useEffect(() => {
+    if (!archiveUndo) return;
+    const timer = setTimeout(() => setArchiveUndo(null), 5000);
+    return () => clearTimeout(timer);
+  }, [archiveUndo]);
   const changeSchedule = useCallback((change: (state: Schedule) => Schedule) => setHistory(current => commit(current, state=>{const next=change(state);return {...next,tracks:reconcileTracks(next.tasks,next.tracks)};})), []);
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
   const [pasteAnchor,setPasteAnchor]=useState<PasteAnchor|null>(null);
@@ -738,16 +752,17 @@ function TimelineWorkspace() {
       annotations: { readOnlyHint: false, untrustedContentHint: false },
       execute(input: unknown) {
         const value = input as Partial<Task> & { projectId?: string };
-        if (value.projectId && !projects.some(project => project.id === value.projectId)) throw new Error("项目不存在");
+        const projectId = value.projectId ?? activeProjects[0]?.id;
+        if (!activeProjects.some(project => project.id === projectId) || !projectId) throw new Error("项目不存在");
         if (!value.title?.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(value.start || "") || !/^\d{4}-\d{2}-\d{2}$/.test(value.end || "")) throw new Error("事项名称与日期格式无效");
         const normalizedEnd=value.end! < value.start! ? value.start! : value.end!;
-        const task: Task = { id: createLocalId(), title: value.title.trim(), start: value.start!, end: normalizedEnd, projectIds: [value.projectId || projects[0]?.id || "p1"], order: { [value.projectId || projects[0]?.id || "p1"]: tasks.length }, type: value.type || defaultTaskType, status: statusForRange(value.start!,normalizedEnd) };
+        const task: Task = { id: createLocalId(), title: value.title.trim(), start: value.start!, end: normalizedEnd, projectIds: [projectId], order: { [projectId]: tasks.length }, type: value.type || defaultTaskType, status: statusForRange(value.start!,normalizedEnd) };
         changeSchedule(current => ({ ...current, tasks: [...current.tasks, task] }));
         return { id: task.id, status: "created" };
       },
     }, { signal: lifecycle.signal })).catch(() => undefined);
     return () => lifecycle.abort();
-  }, [projects, tasks.length, changeSchedule,defaultTaskType,colors]);
+  }, [activeProjects, tasks.length, changeSchedule,defaultTaskType,colors]);
 
   useLayoutEffect(() => {
     const element = viewport.current; if (!element) return;
@@ -774,7 +789,7 @@ function TimelineWorkspace() {
     else groups.push({ key, date, count: 1 });
     return groups;
   }, []), [calendarDays]);
-  const displayedProjects=projectPreview??projects;
+  const displayedProjects=projectPreview?.filter(project=>!project.archivedAt)??activeProjects;
   const trackById=useMemo(()=>new Map(tracks.map(track=>[track.id,track])),[tracks]);
   const trackFor=(task:Task)=>trackById.get(rowId(task))??{id:rowId(task),title:task.title,type:task.type};
   const projectGroups=useMemo(()=>displayedProjects.map(project=>{
@@ -1171,9 +1186,9 @@ function TimelineWorkspace() {
   const pasteTaskClipboard=useCallback(()=>{
     const payload=readTaskClipboard();
     if(!payload){setNotice("没有可粘贴的事项。");return;}
-    const activeAnchor=pasteAnchor?.documentId===activeTimelineId&&projects.some(project=>project.id===pasteAnchor.projectId)?pasteAnchor:null;
+    const activeAnchor=pasteAnchor?.documentId===activeTimelineId&&activeProjects.some(project=>project.id===pasteAnchor.projectId)?pasteAnchor:null;
     const selected=tasks.find(task=>task.id===selectedTask);
-    const projectId=activeAnchor?.projectId??selected?.projectIds.find(id=>projects.some(project=>project.id===id))??payload.task.projectIds.find(id=>projects.some(project=>project.id===id))??projects[0]?.id;
+    const projectId=activeAnchor?.projectId??selected?.projectIds.find(id=>activeProjects.some(project=>project.id===id))??payload.task.projectIds.find(id=>activeProjects.some(project=>project.id===id))??activeProjects[0]?.id;
     if(!projectId){setNotice("请先创建项目，再粘贴事项。");return;}
     const pasted=taskFromClipboard({payload,tasks,selectedTask:selected,anchor:activeAnchor?{start:activeAnchor.date,rowId:activeAnchor.rowId,order:activeAnchor.order}:undefined,projectId,currentDocumentId:activeTimelineId,allowOverlap:allowTaskOverlap,createId:createLocalId});
     changeSchedule(current=>{
@@ -1185,7 +1200,7 @@ function TimelineWorkspace() {
     if(payload.kind==="cut")rememberTaskClipboard(null);
     setSelectedTask(pasted.id);setSelectedEdge(null);setHoveredTask(null);setPendingPort(null);setPasteAnchor(null);
     setNotice(activeAnchor&&pasted.start!==activeAnchor.date?t("点击位置有重叠，已从 {0} 开始粘贴“{1}”。",pasted.start,t(pasted.title)):t("已粘贴事项“{0}”。",t(pasted.title)));
-  },[activeTimelineId,allowTaskOverlap,changeSchedule,pasteAnchor,projects,readTaskClipboard,rememberTaskClipboard,selectedTask,t,tasks]);
+  },[activeTimelineId,allowTaskOverlap,changeSchedule,pasteAnchor,activeProjects,readTaskClipboard,rememberTaskClipboard,selectedTask,t,tasks]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -1195,7 +1210,19 @@ function TimelineWorkspace() {
       if(target?.closest(".inbox-panel")&&(key==="delete"||key==="backspace"))return;
       if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
         event.preventDefault();
-        setHistory(current => key === "y" || event.shiftKey ? redo(current) : undo(current));
+        setHistory(current => {
+          const next = key === "y" || event.shiftKey ? redo(current) : undo(current);
+          if(next === current) return current;
+          const projects = next.present.projects.map(project => {
+            const previous = current.present.projects.find(item => item.id === project.id);
+            if(!previous) return project;
+            if(Boolean(previous.archivedAt) !== Boolean(project.archivedAt)){
+              return changeArchiveState({...project,archiveChangedAt:previous.archiveChangedAt},Boolean(project.archivedAt));
+            }
+            return previous.archiveChangedAt ? {...project,archivedAt:previous.archivedAt,archiveChangedAt:previous.archiveChangedAt} : project;
+          });
+          return {...next,present:{...next.present,projects}};
+        });
         setSelectedTask(null); setSelectedEdge(null); setHoveredTask(null); setPendingPort(null); setNotice("");
       } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.repeat && (key === "c" || key === "x") && selectedTask) {
         event.preventDefault();copySelectedTask(key==="x"?"cut":"copy");
@@ -1273,7 +1300,7 @@ function TimelineWorkspace() {
     if((event.target as Element).closest('button,input,select,textarea,[role="button"],[role="separator"]')||suppressPanClick.current||linkGesture.current)return;
     const rect=event.currentTarget.getBoundingClientRect();
     const index=rowAtY(event.clientY-rect.top);
-    const projectId=visibleRows[index]?.project.id??visibleRows.at(-1)?.project.id??projects[0]?.id;
+    const projectId=visibleRows[index]?.project.id??visibleRows.at(-1)?.project.id??activeProjects[0]?.id;
     if(!projectId)return;
     event.preventDefault();event.stopPropagation();
     setPasteAnchor(null);
@@ -1608,7 +1635,7 @@ function TimelineWorkspace() {
         const other = tasks.find(task => task.id === id)!;
         const source = direction === "source" ? other : editing; const target = direction === "source" ? editing : other;
         setEditingEdges(current => [...current,{ id: createLocalId(),source: {taskId:source.id,day:duration(source),side:"bottom"},target:{taskId:target.id,day:0,side:"top"} }]);
-      }}><SelectTrigger><SelectValue placeholder={t("＋ 添加关联任务")} /></SelectTrigger><SelectContent>{tasks.filter(task => task.id !== editing.id).map(task => <SelectItem key={task.id} value={task.id} className="choice-tile my-1 rounded-md" style={{"--choice-color":colors[task.type]||fallbackColor} as React.CSSProperties}><span className="mr-2 inline-block size-2 rounded-full" style={{background:colors[task.type]||fallbackColor}}/>{t(task.title)}</SelectItem>)}</SelectContent></Select>
+      }}><SelectTrigger><SelectValue placeholder={t("＋ 添加关联任务")} /></SelectTrigger><SelectContent>{activeTasks.filter(task => task.id !== editing.id).map(task => <SelectItem key={task.id} value={task.id} className="choice-tile my-1 rounded-md" style={{"--choice-color":colors[task.type]||fallbackColor} as React.CSSProperties}><span className="mr-2 inline-block size-2 rounded-full" style={{background:colors[task.type]||fallbackColor}}/>{t(task.title)}</SelectItem>)}</SelectContent></Select>
       {selected.map(edge => <div key={edge.id} className="choice-tile rounded-lg border p-3 text-sm" style={{"--choice-color":colors[tasks.find(task=>task.id===edge[direction].taskId)?.type||fallbackType]||fallbackColor} as React.CSSProperties}>
         <div className="mb-2 flex items-center justify-between"><span>{t(tasks.find(task => task.id === edge[direction].taskId)?.title??"")}</span><button aria-label={t("移除关系")} onClick={() => setEditingEdges(current => current.filter(item => item.id !== edge.id))}><X size={15}/></button></div>
         {(["source","target"] as const).map(end => { const task = edge[end].taskId === editing.id ? editing : tasks.find(t => t.id === edge[end].taskId); if(!task) return null; return <div key={end} className="mb-2 grid grid-cols-[64px_minmax(0,1fr)] items-start gap-2">
@@ -1679,7 +1706,14 @@ function TimelineWorkspace() {
     const day=Math.floor((event.clientX-rect.left)/cellWidth*stepDays);
     return {day,left:day*cellWidth/stepDays,top:row?rowTops[index]:0,height:row?rowHeight(row):timelineRowHeight,row};
   };
-  const todoItems=useMemo(()=>[...inbox,...projectTasksToTodo(tasks)],[inbox,tasks]);
+  function setProjectArchived(project: Project, archived: boolean) {
+    changeSchedule(current => ({...current, projects: current.projects.map(item =>
+      item.id === project.id ? changeArchiveState(item, archived) : item)}));
+    setArchiveUndo(archived ? {timelineId:activeTimelineId, project} : null);
+    setSelectedTask(null);
+    setSelectedEdge(null);
+  }
+  const todoItems=useMemo(()=>[...inbox,...projectTasksToTodo(activeTasks)],[inbox,activeTasks]);
   const scheduleInbox=(date:string)=>{
     const id=inboxDragging;
     setInboxDrop(null);setInboxDragging(null);clearInsertion();
@@ -1719,7 +1753,7 @@ function TimelineWorkspace() {
     else if(id)scheduleInbox(date);
     clearInsertion();
   };
-  const updateTodoItems=(items:InboxItem[])=>changeSchedule(current=>({...current,...reconcileTodoList(current.tasks,current.edges,items,iso(new Date()))}));
+  const updateTodoItems=(items:InboxItem[])=>changeSchedule(current=>({...current,...reconcileTodoList(current.tasks,current.edges,items,iso(new Date()),new Set(visibleProjectTasks(current.tasks,current.projects).map(task=>task.id)))}));
   const deleteTodoItem=(item:InboxItem)=>{
     if(item.taskId){
       const index=tasks.findIndex(task=>task.id===item.taskId),task=tasks[index];if(!task)return;
@@ -1835,11 +1869,17 @@ function TimelineWorkspace() {
   const hoveredOutputs=hoveredDependency&&hoveredSource?dependencyOutputs(hoveredDependency,hoveredSource):[];
   return <main onClick={event => { if (!(event.target as Element).closest("button,input,select,textarea,[role]")) {setSelectedTask(null);setSelectedEdge(null);if(!(event.target as Element).closest("[data-timeline-canvas]"))setPasteAnchor(null);} }} className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
     <input ref={importInputRef} className="sr-only" type="file" accept="application/json,.json" onChange={readJsonImport}/>
+    {archiveUndo?.timelineId===activeTimelineId && archivedProjects.some(project=>project.id===archiveUndo.project.id) &&
+      <div role="status" className="app-toast fixed bottom-4 left-1/2 z-[150] flex -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg">
+        {t("已归档「{0}」", t(archiveUndo.project.name))}
+        <button className="toast-undo" onClick={()=>setProjectArchived(archiveUndo.project,false)}>{t("撤回")}</button>
+      </div>}
     {notice&&<div role="status" className="app-toast fixed left-1/2 top-3 z-[150] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg" onMouseEnter={()=>setNoticeHovered(true)} onMouseLeave={()=>setNoticeHovered(false)} onFocusCapture={()=>setNoticeHovered(true)} onBlurCapture={()=>setNoticeHovered(false)}><span>{t(notice)}</span>{projectUndoSeconds>0&&<button className="toast-undo" onClick={undoProjectDelete}>{t("撤回")} <span>{projectUndoSeconds}s</span></button>}<button aria-label={t("关闭提示")} onClick={()=>{setNotice("");setNoticeHovered(false);projectDeleteBackup.current=null;setProjectUndoSeconds(0);}}><X size={15}/></button></div>}
     <header ref={headerRef} className="toolbar border-b border-[var(--border)] bg-[var(--card)]">
       <div className="toolbar-brand">
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="squitle-menu" aria-label={t("展开菜单")} title="Squitle"><img src="/brand/squitle-pixel.png" alt="" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start">
           <DropdownMenuItem onSelect={()=>{setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}}><Settings/>{t("设置")}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={()=>setArchiveOpen(true)}><Archive/>{t("已归档项目")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={chooseJsonImport}><Upload/>{t("导入 JSON")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={exportJson}><Download/>{t("导出 JSON")}</DropdownMenuItem>
         </DropdownMenuContent></DropdownMenu>
@@ -1858,6 +1898,23 @@ function TimelineWorkspace() {
         </div>
         <Tabs className="zoom-control" value={zoom} onValueChange={v=>{const visibleDate=addDays(anchor,Math.floor(scrollOffset/cellWidth*stepDays));setAnchor(v==="month"?startOfMonth(visibleDate):visibleDate);setZoom(v as "day"|"week"|"month");setScrollOffset(0);lastScroll.current=0;if(viewport.current)viewport.current.scrollLeft=0;}}><TabsList><TabsTrigger value="day">{t("日")}</TabsTrigger><TabsTrigger value="week">{t("周")}</TabsTrigger><TabsTrigger value="month">{t("月")}</TabsTrigger></TabsList></Tabs>
 
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label={t("公告")} title={t("公告")}><Bell/></Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" aria-label={t("公告")} className="grid gap-1 text-sm">
+            <strong>{t("项目归档已上线")}</strong>
+            <p>{t("归档后，项目会从时间线上收起。打开左上角菜单中的「已归档项目」，可随时查看或恢复。")}</p>
+          </PopoverContent>
+        </Popover>
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label={t("意见反馈")} title={t("意见反馈")}><Mail/></Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" aria-label={t("意见反馈")} className="w-fit text-sm">
+            <a href={`mailto:${feedbackEmail}`} className="select-text underline underline-offset-4">{feedbackEmail}</a>
+          </PopoverContent>
+        </Popover>
         <Popover><PopoverTrigger asChild><Button variant="ghost" size="icon" aria-label={t("操作帮助")}><CircleHelp/></Button></PopoverTrigger><PopoverContent align="end"><div className="help-list"><strong>{t("操作帮助")}</strong>{["拖动事项边缘：调整日期或拉出连线","拖动空白处：平移时间","单击事项或连线：选中","双击事项：编辑；双击空白：新建","Ctrl / ⌘ + C：复制选中事项","Ctrl / ⌘ + X：剪切选中事项","单击空白日期后 Ctrl / ⌘ + V：从该处粘贴","Delete / Backspace：删除选中项","Ctrl / ⌘ + Z：撤销","编辑和设置中 Enter：保存"].map(item=><p key={item}>{t(item)}</p>)}</div></PopoverContent></Popover>
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("外观与更多设置")}><Ellipsis/></Button></DropdownMenuTrigger><DropdownMenuContent align="end">
           <DropdownMenuItem onSelect={()=>{setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}}><Settings/>{t("外观与设置")}</DropdownMenuItem>
@@ -1881,7 +1938,7 @@ function TimelineWorkspace() {
         </div>
         <button className="daily-label new-project-cell sticky left-0" style={{gridColumn:1,gridRow:2}} onClick={openNewProject}><Plus size={14}/><span>{t("新建项目")}</span></button>
         <div className="daily-label sticky" style={{gridColumn:2,gridRow:2,left:PROJECT_COLUMN_WIDTH}}>{t("当日待办")}{taskColumnDivider()}</div>
-        <div className="daily-header" style={{gridColumn:3,gridRow:2}}><DailyAgenda dates={calendarDays.map(iso)} width={cellWidth/stepDays} tasks={tasks} inbox={inbox} colors={colors} onLocate={locateTaskFromAgenda} onComplete={(id,done)=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,done}:item)}))} onReturn={id=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,date:undefined}:item)}))} dragging={!!inboxDragging} onDrop={scheduleInbox}/></div>
+        <div className="daily-header" style={{gridColumn:3,gridRow:2}}><DailyAgenda dates={calendarDays.map(iso)} width={cellWidth/stepDays} tasks={activeTasks} inbox={inbox} colors={colors} onLocate={locateTaskFromAgenda} onComplete={(id,done)=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,done}:item)}))} onReturn={id=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,date:undefined}:item)}))} dragging={!!inboxDragging} onDrop={scheduleInbox}/></div>
         <div className="sticky left-0 z-[90] table-project bg-[var(--table-project)]" style={{gridColumn:1,gridRow:3}}>{projectGroups.map(group=>{
           const height=visibleRows.filter(row=>row.project.id===group.project.id).reduce((sum,row)=>sum+rowHeight(row),0);
           return <div key={group.project.id} data-row-key={`project-${group.project.id}`} data-project-card={group.project.id} data-dragging={projectDrag===group.project.id||undefined} data-empty={group.tasks.length===0||undefined} data-collapsed={collapsedProjects.has(group.project.id)||undefined} className="project-card relative border-b border-r border-[var(--border)] table-project bg-[var(--table-project)] px-2 py-3" style={{height,borderBottomColor:"var(--table-projectLine)"}}>
@@ -1889,7 +1946,7 @@ function TimelineWorkspace() {
               <button aria-label={t("拖动整行：{0}",t(group.project.name))} onPointerDown={event=>startProjectDrag(event,group.project.id)} onClick={event=>event.stopPropagation()} className="project-handle grid h-8 w-4 shrink-0 cursor-grab touch-none place-items-center text-slate-400"><GripVertical size={15}/></button>
               <button onClick={()=>toggleProject(group.project.id)} className="flex min-w-0 flex-1 items-start gap-1.5 text-left"><ChevronDown size={15} className={`shrink-0 transition-transform ${collapsedProjects.has(group.project.id) ? "rotate-[-90deg]" : ""}`}/><span className="min-w-0"><span className="project-name block">{t(group.project.name)}</span>{!(group.tasks.length===0&&collapsedProjects.has(group.project.id))&&<span className="project-meta meta mt-1 block">{group.tasks.length} {t("项")}</span>}</span></button>
             </div>
-            <DropdownMenu><DropdownMenuTrigger asChild><button className="project-actions absolute right-1 top-3 grid size-8 place-items-center rounded-lg" aria-label={t("{0}项目操作",t(group.project.name))}><Ellipsis size={17}/></button></DropdownMenuTrigger><DropdownMenuContent align="start" onCloseAutoFocus={event=>finishProjectMenuClose(event,group.project.id)}><DropdownMenuItem onSelect={()=>{pendingRenameProjectRef.current=group.project;}}><Pencil/>{t("重命名项目")}</DropdownMenuItem><DropdownMenuItem className="text-[var(--destructive)]" onSelect={()=>requestProjectDelete(group.project)}><Trash2/>{t("删除项目")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+            <DropdownMenu><DropdownMenuTrigger asChild><button className="project-actions absolute right-1 top-3 grid size-8 place-items-center rounded-lg" aria-label={t("{0}项目操作",t(group.project.name))}><Ellipsis size={17}/></button></DropdownMenuTrigger><DropdownMenuContent align="start" onCloseAutoFocus={event=>finishProjectMenuClose(event,group.project.id)}><DropdownMenuItem onSelect={()=>{pendingRenameProjectRef.current=group.project;}}><Pencil/>{t("重命名项目")}</DropdownMenuItem><DropdownMenuItem onSelect={()=>setProjectArchived(group.project,true)}><Archive/>{t("归档项目")}</DropdownMenuItem><DropdownMenuItem className="border-t text-[var(--destructive)]" onSelect={()=>requestProjectDelete(group.project)}><Trash2/>{t("删除项目")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
           </div>;
         })}</div>
         <div className="sticky z-[80] table-task bg-[var(--table-task)]" style={{gridColumn:2,gridRow:3,height:rowsHeight,left:PROJECT_COLUMN_WIDTH}}>
@@ -1994,6 +2051,30 @@ function TimelineWorkspace() {
       <div className="grid gap-2"><Label>{t("新增备忘并传递")}</Label><div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2"><Input data-enter-action="local" value={newEdgeOutput} onChange={event=>setNewEdgeOutput(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();addEdgeOutput();}}} placeholder={t("输入新的输出内容…")}/><Button type="button" variant="outline" onClick={addEdgeOutput} disabled={!newEdgeOutput.trim()}><Plus className="size-4"/>{t("添加")}</Button></div><p className="text-xs text-[var(--muted-foreground)]">{t("保存后，这一项也会加入前置事项的编号输出。")}</p></div>
     </div>}<DialogFooter><Button variant="outline" onClick={()=>{setEditingEdge(null);setEdgeSourceOutputs([]);setNewEdgeOutput("");}}>{t("取消")}</Button><Button onClick={saveEdge} className="bg-[var(--secondary)] text-[var(--foreground)] hover:bg-[var(--accent)]">{t("保存")}</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={!!editingTrack} onOpenChange={open=>{if(!open&&editingTrack)saveTrack();}}><DialogContent onKeyDownCapture={event=>saveOnEnter(event,saveTrack)} className="border-[var(--border)] bg-[var(--card)] sm:max-w-[480px]"><DialogHeader><DialogTitle>{t("编辑任务轨")}</DialogTitle><DialogDescription>{t("任务轨用于组织同一行中的一个或多个事项。")}</DialogDescription></DialogHeader>{editingTrack&&<div className="grid gap-4 py-2"><div className="grid gap-2"><Label htmlFor="track-title">{t("任务轨名称")}</Label><Input id="track-title" autoFocus value={editingTrack.title} onChange={event=>setEditingTrack({...editingTrack,title:event.target.value})}/></div><div className="grid gap-2"><Label>{t("工作分类")}</Label><RadioGroup className="task-choice-list" value={editingTrack.type} onValueChange={value=>setEditingTrack({...editingTrack,type:value})}>{Object.entries(colors).map(([type,color])=><label key={type} className="choice-tile flex min-w-0 cursor-pointer items-center justify-center rounded-lg border px-3 py-2 text-center text-sm" data-active={editingTrack.type===type} style={{"--choice-color":color} as React.CSSProperties}><RadioGroupItem className="sr-only" value={type}/><span>{t(type)}</span></label>)}</RadioGroup></div></div>}<DialogFooter><Button variant="outline" onClick={()=>setEditingTrack(null)}>{t("取消")}</Button><Button onClick={saveTrack}>{t("保存")}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>
+      <DialogContent className="max-h-[82vh] overflow-y-auto sm:max-w-[600px]">
+        <DialogHeader><DialogTitle>{t("已归档项目")}</DialogTitle>
+          <DialogDescription>{t("当前时间线：{0}",currentTimeline?.title ?? "TimeLine")}</DialogDescription>
+        </DialogHeader>
+        {archivedProjects.length===0 && <p className="meta">{t("这条时间线还没有已归档项目。")}</p>}
+        {archivedProjects.map(project=>{
+          const items=tasks.filter(task=>task.projectIds.includes(project.id)).sort((a,b)=>a.start.localeCompare(b.start));
+          return <section key={project.id} className="rounded-lg border p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0"><strong className="break-words">{t(project.name)}</strong>
+                <p className="meta">{t("{0}/{1} 项已完成",items.filter(task=>task.status==="已完成").length,items.length)} · {t("{0} 归档",new Date(project.archivedAt!).toLocaleDateString(language==="zh"?"zh-CN":"en-US"))}</p>
+              </div>
+              <Button variant="outline" size="sm" onClick={()=>setProjectArchived(project,false)}>{t("恢复项目")}</Button>
+            </div>
+            <details className="mt-2 text-sm"><summary className="cursor-pointer">{t("查看事项")}</summary>
+              {items.length===0 && <p className="meta">{t("项目中没有事项。")}</p>}
+              <ul>{items.map(task=><li key={task.id} className="mt-2 border-t pt-2"><span>{t(task.title)}</span>
+                <p className="meta">{task.start}{task.end!==task.start && " – "+task.end} · {t(task.status)}</p></li>)}</ul>
+            </details>
+          </section>;
+        })}
+      </DialogContent>
+    </Dialog>
     <Dialog modal={!panelMode} open={newProjectOpen} onOpenChange={open => { setNewProjectOpen(open); if (!open) {setNewProjectName("");setEditingProjectId(null);} }}><DialogContent {...editorPresentation} data-panel={panelMode ? "true" : undefined} className="border-[var(--border)] bg-[var(--card)] sm:max-w-[420px]"><DialogHeader><DialogTitle>{t(editingProjectId?"重命名项目":"添加项目")}</DialogTitle><DialogDescription>{t(editingProjectId?"修改项目名称，不会影响其中的事项。":"新项目会立即出现在左侧项目栏中。")}</DialogDescription></DialogHeader><div className="grid gap-2 py-2"><Label htmlFor="project-name">{t("项目名称")}</Label><Input id="project-name" autoFocus value={newProjectName} onChange={e => setNewProjectName(e.target.value)} onCompositionStart={()=>{projectNameComposing.current=true;}} onCompositionEnd={()=>{window.setTimeout(()=>{projectNameComposing.current=false;},0);}} onKeyDown={e=>{if(projectNameComposing.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;saveOnEnter(e,saveProject);}} placeholder={t("例如：研究项目 A")} /></div><DialogFooter><Button variant="outline" onClick={() => setNewProjectOpen(false)}>{t("取消")}</Button><Button onClick={saveProject} disabled={!newProjectName.trim() || projects.some(project => project.id!==editingProjectId&&project.name.toLocaleLowerCase() === newProjectName.trim().toLocaleLowerCase())} className="bg-[var(--secondary)] text-[var(--foreground)] hover:bg-[var(--accent)]">{t(editingProjectId?"保存":"添加项目")}</Button></DialogFooter></DialogContent></Dialog>
     <Dialog modal={!panelMode} open={settingsOpen} onOpenChange={open=>{if(!open)captureSettingsWidth();setSettingsOpen(open);}}><DialogContent ref={settingsPanelRef} onKeyDown={event=>saveOnEnter(event,finishSettings)} {...settingsPresentation} data-panel={panelMode ? "true" : undefined} className={`max-h-[90vh] bg-[var(--card)] sm:max-w-[900px] ${panelMode?"settings-resizable":""}`}><DialogHeader><DialogTitle>{t("设置")}</DialogTitle><DialogDescription>{t("按类别调整 TimeLine、事项和 TodoList。")}</DialogDescription></DialogHeader>
       <div ref={settingsLayoutRef} className="settings-layout" style={{"--settings-nav-width":`${settingsNavWidth}px`} as React.CSSProperties}>
