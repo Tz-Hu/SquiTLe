@@ -11,7 +11,7 @@ export type VisibleRow =
   | { kind: "task"; project: Project; task: Task; tasks: Task[] }
   | { kind: "add"; project: Project }
   | { kind: "insert"; project: Project; phase: "hint" | "ready" }
-  | { kind: "summary"; project: Project; tasks: Task[] }
+  | { kind: "summary"; project: Project; trackTask?: Task; tasks: Task[] }
   | { kind: "empty"; project: Project };
 export type PasteAnchor = { documentId: string; projectId: string; rowId?: string; order?: number; rowKind: "task" | "add" | "empty"; date: string };
 export type RenderedConnection = { key: string; edge: Dependency; from: Point; to: Point; path: string; conflicts: boolean };

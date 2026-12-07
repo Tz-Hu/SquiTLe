@@ -48,3 +48,9 @@ test('a dependency follows the completion state of its successor',()=>{
   assert.equal(dependencyIsCompleted(edge('a','b'),tasks),true);
   assert.equal(dependencyIsCompleted(edge('b','a'),tasks),false);
 });
+
+test('restoring older links keeps a single identity and task pair regardless of day or direction',async()=>{
+  const {uniqueDependencies}=await import('../lib/domain/schedule.ts');
+  const link={id:'ab',source:{taskId:'a',day:1,side:'bottom' as const},target:{taskId:'b',day:0,side:'top' as const}};
+  assert.deepEqual(uniqueDependencies([link,{...link,source:{...link.source,day:3}},{id:'ba',source:link.target,target:link.source}]),[link]);
+});

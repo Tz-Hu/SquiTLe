@@ -1,11 +1,28 @@
+import type {ArchiveState} from "./project-archive";
 export type TaskType = string;
 import type {InboxKind,InboxUrgency} from "./inbox";
 
 export type TaskOutput = { id: string; text: string };
-export type Task = { id: string; rowId?: string; title: string; memo?: string; outputs?: TaskOutput[]; projectIds: string[]; order: Record<string, number>; type: TaskType; start: string; end: string; status: "未开始" | "进行中" | "已完成"; milestone?: boolean; urgency?:InboxUrgency; todoKind?:InboxKind };
+export type Task = ArchiveState & { id: string; rowId?: string; title: string; memo?: string; outputs?: TaskOutput[]; projectIds: string[]; order: Record<string, number>; type: TaskType; start: string; end: string; status: "未开始" | "进行中" | "已完成"; milestone?: boolean; urgency?:InboxUrgency; todoKind?:InboxKind };
 export type TransferMode = "move" | "copy" | "share";
 export type Port = { taskId: string; day: number; side: "top" | "bottom" };
 export type Dependency = { id: string; source: Port; target: Port; outputIds?: string[] };
+
+export function dependencyPairKey(edge: Pick<Dependency, "source" | "target">) {
+  return JSON.stringify([edge.source.taskId, edge.target.taskId].sort());
+}
+
+// Retain the first representation when restoring links from older documents or undo.
+export function uniqueDependencies(edges:Dependency[]) {
+  const ids = new Set<string>(), pairs = new Set<string>();
+  return edges.filter(edge => {
+    const pair = dependencyPairKey(edge);
+    if (ids.has(edge.id) || pairs.has(pair)) return false;
+    ids.add(edge.id);
+    pairs.add(pair);
+    return true;
+  });
+}
 
 export const taskOutputs=(task:Pick<Task,"outputs">):TaskOutput[]=>(task.outputs??[]).filter((output):output is TaskOutput=>!!output&&typeof output.id==="string"&&typeof output.text==="string"&&!!output.id&&!!output.text.trim());
 

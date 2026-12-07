@@ -1,3 +1,5 @@
+import {changeArchiveState,archiveStatesAfterHistory} from "../lib/domain/project-archive.ts";
+import type {Task} from "../lib/domain/schedule.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {DOCUMENT_KIND,type ScheduleDocument} from "../lib/persistence/persistence.ts";
@@ -56,5 +58,51 @@ test("archive and restore survive edits from a stale device in either merge dire
       assert.deepEqual(data.projects,[state]);
       assert.equal((data.tasks[0] as ReturnType<typeof task>).title,"Edited");
     }
+  }
+});
+
+test("task archive and history undo survive a newer document with stale archive state",()=>{
+  const original={...task("a","Original"),archivedAt:null as string|null,archiveChangedAt:""};
+  const archived=changeArchiveState(original,true);
+  const [restored]=archiveStatesAfterHistory([archived],[original]);
+  const [redone]=archiveStatesAfterHistory([restored],[archived]);
+  assert.equal(restored.archivedAt,null);
+  assert.ok(redone.archivedAt && redone.archiveChangedAt>restored.archiveChangedAt);
+  for(const [latest,stale] of [[archived,original],[restored,archived],[redone,restored]] as const){
+    const left=document("2026-12-03T00:00:00Z",[latest]);
+    const right=document("2026-12-03T01:00:00Z",[{...stale,title:"Edited"}]);
+    for(const [a,b] of [[left,right],[right,left]]){
+      const [merged]=mergeScheduleDocuments(a,b,"device").document.data.tasks as Task[];
+      assert.equal(merged.archivedAt,latest.archivedAt);
+      assert.equal(merged.archiveChangedAt,latest.archiveChangedAt);
+      assert.equal(merged.title,"Edited");
+    }
+  }
+});
+
+test("an edit from a stale device preserves whole-track archive and restore in either merge direction",()=>{
+  const members=[{...task("a","A"),rowId:"line"},{...task("b","B"),rowId:"line"}];
+  const track={id:"line",title:"Original track",type:"工程"};
+  const archived=changeArchiveState(track,true);
+  const restored=changeArchiveState(archived,false);
+  for(const [latest,stale] of [[archived,track],[restored,archived]] as const){
+    const left=document("2026-12-03T00:00:00Z",members,{tracks:[latest]});
+    const right=document("2026-12-03T01:00:00Z",members,{tracks:[{...stale,title:"Edited track"}]});
+    for(const [a,b] of [[left,right],[right,left]]){
+      const {data}=mergeScheduleDocuments(a,b,"device").document;
+      assert.deepEqual(data.tracks,[{...latest,title:"Edited track"}]);
+      assert.equal(data.tasks.length,2);
+    }
+  }
+});
+
+test('merging moved endpoints preserves one edge per ID and task pair',()=>{
+  const members=[task('a','A'),task('b','B'),task('c','C')];
+  const edge=(id:string,from:string,to:string,day:number)=>({id,source:{taskId:from,day,side:'bottom'},target:{taskId:to,day:0,side:'top'}});
+  const latest=edge('ab','a','b',1);
+  const older=document('2026-12-01',members,{edges:[edge('ab','a','c',0),edge('old-id','a','b',0),edge('reverse','b','a',0)]});
+  const newer=document('2026-12-02',members,{edges:[latest]});
+  for(const [a,b] of [[older,newer],[newer,older]]){
+    assert.deepEqual(mergeScheduleDocuments(a,b,'test').document.data.edges,[{...latest,outputIds:[]}]);
   }
 });

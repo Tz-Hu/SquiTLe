@@ -51,6 +51,6 @@ export async function PUT(request:Request){
       ?await db.insert(syncTimelines).values({userId:user.userId,documentId:document.documentId,title,serverRevision:1,documentJson,updatedAt}).onConflictDoNothing().run()
       :await db.update(syncTimelines).set({title,serverRevision:sql`${syncTimelines.serverRevision} + 1`,documentJson,updatedAt}).where(and(eq(syncTimelines.userId,user.userId),eq(syncTimelines.documentId,document.documentId),eq(syncTimelines.serverRevision,expected))).run();
     if((result.meta.changes??0)!==1)return Response.json({error:"revision_conflict",snapshot:await snapshotFor(user.userId,document.documentId)},{status:409,headers:JSON_HEADERS});
-    return Response.json({snapshot:await snapshotFor(user.userId,document.documentId)},{headers:JSON_HEADERS});
+    return Response.json({snapshot:{documentId:document.documentId,serverRevision:(expected??0)+1,updatedAt,document}},{headers:JSON_HEADERS});
   }catch(error){console.error("Squitle sync save failed",error);return Response.json({error:"cloud_unavailable"},{status:503,headers:JSON_HEADERS});}
 }

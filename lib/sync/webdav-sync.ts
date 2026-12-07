@@ -61,13 +61,21 @@ export class WebDavScheduleStore implements CloudScheduleStore{
     this.connection=normalizeWebDavConnection(connection);this.fetcher=fetcher;
   }
 
-  async load(_documentId:string):Promise<CloudScheduleSnapshot|null>{
+  async inspectFile():Promise<CloudScheduleSnapshot|null>{
     const value=await jsonRequest<{snapshot:CloudScheduleSnapshot|null}>(this.fetcher,"/api/sync/webdav",{
-      method:"POST",body:JSON.stringify({action:"load",connection:this.connection}),
+      method:"POST",body:JSON.stringify({action:"inspect",connection:this.connection}),
     });
     return value.snapshot;
   }
 
+
+  async load(documentId:string):Promise<CloudScheduleSnapshot|null>{
+    const snapshot = await this.inspectFile();
+    if (snapshot && (snapshot.documentId !== documentId || snapshot.document.documentId !== documentId)) {
+      throw new SyncRequestError("webdav_timeline_mismatch", 409);
+    }
+    return snapshot;
+  }
 
   async loadRevision(documentId:string):Promise<CloudRevisionSnapshot|null>{
     const value=await jsonRequest<{revision:CloudRevisionSnapshot|null}>(this.fetcher,"/api/sync/webdav",{

@@ -11,8 +11,7 @@ export class LocalEditTracker{
   private baseline:string|null=null;
   restoring=true;
   restore(){this.restoring=true;}
-  observe(state:PersistedState){
-    const fingerprint=JSON.stringify(sharedState(state));
+  observe(state:PersistedState, fingerprint=JSON.stringify(sharedState(state))){
     const changed=!this.restoring&&this.baseline!==null&&this.baseline!==fingerprint;
     this.baseline=fingerprint;this.restoring=false;
     return changed;

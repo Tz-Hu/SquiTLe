@@ -45,3 +45,9 @@ test('inserting above the source row splits only the dragged item and preserves 
  assert.equal(inserted[2].order.p1,2);
  assert.deepEqual(inserted.map(t=>[t.id,t.start,t.end]),original.map(t=>[t.id,t.start,t.end]));
 });
+test('moving a visible track leaves its archived task in the original project',()=>{
+ const archived={...task('a','r1'),archivedAt:'2026-12-03'};
+ const moved=moveRow([archived,task('b','r1')],'b','p1','p2');
+ assert.deepEqual(moved[0],archived);
+ assert.deepEqual(moved[1].projectIds,['p2']);
+});

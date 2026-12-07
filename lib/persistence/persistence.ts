@@ -1,4 +1,4 @@
-export const CURRENT_DATA_VERSION = 6;
+export const CURRENT_DATA_VERSION = 7;
 export const BACKUP_KIND = "schedule-timeline-backup";
 export const DOCUMENT_KIND = "schedule-timeline-document";
 
@@ -76,7 +76,14 @@ export function migratePersistedState(input: unknown): PersistedState {
     }
     state={...state,tracks:[...tracks.values()],dataVersion:6};
   }
-  state={...state,tracks:(Array.isArray(state.tracks)?state.tracks:[]).flatMap(track=>isRecord(track)&&typeof track.id==="string"&&typeof track.title==="string"&&typeof track.type==="string"?[{id:track.id,title:track.title,type:track.type}]:[])};
+  const tracks = (Array.isArray(state.tracks) ? state.tracks : []).flatMap(track => {
+    if (!isRecord(track) || typeof track.id !== "string" || typeof track.title !== "string" || typeof track.type !== "string") return [];
+    return [{id:track.id,title:track.title,type:track.type,
+      ...(typeof track.archivedAt === "string" || track.archivedAt === null ? {archivedAt:track.archivedAt} : {}),
+      ...(typeof track.archiveChangedAt === "string" ? {archiveChangedAt:track.archiveChangedAt} : {}),
+    }];
+  });
+  state = {...state, tracks};
   return { ...state, dataVersion: CURRENT_DATA_VERSION } as PersistedState;
 }
 

@@ -16,7 +16,10 @@ export function reconcileTodoList(tasks:Task[],edges:Dependency[],items:InboxIte
   const nextTasks=tasks.filter(task=>!removed.has(task.id)).map(task=>{
     if(!editableIds.has(task.id))return task;
     const item=projections.get(task.id)!;
-    const status=item.done?"已完成":task.end<today?"进行中":task.start>today?"未开始":"进行中";
+    const completionChanged = item.done !== (task.status === "已完成");
+    if (!completionChanged && item.text === task.title && item.urgency === (task.urgency ?? "none") && item.kind === (task.todoKind ?? "checklist")) return task;
+    let status = task.status;
+    if (completionChanged) status = item.done ? "已完成" : task.start > today ? "未开始" : "进行中";
     return {...task,title:item.text,urgency:item.urgency,todoKind:item.kind,status} as Task;
   });
   return {

@@ -1,7 +1,9 @@
 import type {Task,TaskType} from "./schedule.ts";
 import {rowId} from "./rows.ts";
 
-export type TaskTrack={id:string;title:string;type:TaskType};
+import type {ArchiveState} from "./project-archive.ts";
+
+export type TaskTrack=ArchiveState & {id:string;title:string;type:TaskType};
 
 export function tracksFromTasks(tasks:Task[]):TaskTrack[]{
   const tracks=new Map<string,TaskTrack>();

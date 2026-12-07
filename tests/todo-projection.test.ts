@@ -34,3 +34,32 @@ test("editing visible todos preserves archived tasks and dependencies",()=>{
   assert.deepEqual(result.edges,[edge]);
   assert.deepEqual(visibleProjectTasks(all,[changeArchiveState(project,false)]),all);
 });
+
+test("one task stays archived independently of its siblings and parent project",()=>{
+  const project={id:"p1",name:"Project A",color:"red"};
+  const archived=changeArchiveState(tasks[0],true);
+  const sibling={...tasks[0],id:"sibling"};
+  const all=[archived,sibling];
+  const edge:Dependency={id:"link",source:{taskId:archived.id,day:0,side:"bottom"},target:{taskId:sibling.id,day:0,side:"top"}};
+  const visible=visibleProjectTasks(all,[project]);
+  assert.deepEqual(visible,[sibling]);
+  const edited=reconcileTodoList(all,[edge],projectTasksToTodo(visible),"2026-12-03",new Set(visible.map(task=>task.id)));
+  assert.deepEqual(edited.tasks[0],archived);
+  assert.deepEqual(edited.edges,[edge]);
+  const hiddenProject=changeArchiveState(project,true);
+  assert.deepEqual(visibleProjectTasks(all,[hiddenProject]),[]);
+  assert.deepEqual(visibleProjectTasks(all,[changeArchiveState(hiddenProject,false)]),[sibling]);
+  const restored=changeArchiveState(archived,false);
+  assert.deepEqual(visibleProjectTasks([restored,sibling],[project]),[restored,sibling]);
+});
+
+test('unrelated edits preserve manual status and untouched tasks',()=>{
+  const originals:Task[]=[{...tasks[0],status:'未开始'},{...tasks[0],id:'future',start:'2027-01-01',end:'2027-01-02',status:'进行中'}];
+  const items=projectTasksToTodo(originals);
+  items[1]={...items[1],text:'Renamed'};
+  const result=reconcileTodoList(originals,[],[...items,{id:'note',text:'Note',kind:'bullet',urgency:'none',done:false}],'2026-12-07');
+  assert.equal(result.tasks[0],originals[0]);
+  assert.equal(result.tasks[1].status,'进行中');
+  const done={...originals[0],status:'已完成' as const};
+  assert.equal(reconcileTodoList([done],[],[{...projectTasksToTodo([done])[0],done:false}],'2026-12-07').tasks[0].status,'进行中');
+});
