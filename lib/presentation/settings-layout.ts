@@ -7,3 +7,28 @@ export function clampSettingsNavWidth(width:number,layoutWidth:number){
   const availableMax=Math.max(SETTINGS_NAV_MIN,layoutWidth-SETTINGS_DETAIL_MIN-SETTINGS_DIVIDER_WIDTH);
   return Math.round(Math.max(SETTINGS_NAV_MIN,Math.min(width,Math.min(SETTINGS_NAV_MAX,availableMax))));
 }
+
+export function storedSettingsWidth(value:unknown,min:number,max:number){
+  if(typeof value!=="number"&&(typeof value!=="string"||!value.trim()))return undefined;
+  const width=Number(value);
+  return Number.isFinite(width)&&width>0?Math.max(min,Math.min(max,Math.round(width))):undefined;
+}
+
+type InteractionDefaults={
+  hoverSpeed?:"fast"|"medium"|"slow";
+  taskHoverHints?:boolean;
+  insertionDelay?:number;
+};
+
+export function migrateInteractionDefaults<T extends {
+  general?:InteractionDefaults;
+  tasks?:Pick<InteractionDefaults,"hoverSpeed"|"taskHoverHints">;
+  timeline?:Pick<InteractionDefaults,"insertionDelay">;
+}>(defaults:T){
+  const {general,tasks,timeline}=defaults;
+  if(tasks?.hoverSpeed===undefined&&tasks?.taskHoverHints===undefined&&timeline?.insertionDelay===undefined)return defaults;
+  const {hoverSpeed,taskHoverHints,...taskDefaults}=tasks??{};
+  const {insertionDelay,...timelineDefaults}=timeline??{};
+  return {...defaults,...(tasks&&{tasks:taskDefaults}),...(timeline&&{timeline:timelineDefaults}),
+    general:{hoverSpeed,taskHoverHints,insertionDelay,...general}};
+}

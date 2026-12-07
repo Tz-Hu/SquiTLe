@@ -36,3 +36,9 @@ export function deleteWorkType(colors:Record<string,string>,name:string){
     replacement,
   };
 }
+
+export function restoreWorkTypeColors(current:Record<string,string>,defaults:Record<string,string>){
+  return Object.fromEntries(Object.entries(current).map(([name,color])=>
+    [name,Object.prototype.hasOwnProperty.call(defaults,name)?defaults[name]:color]
+  ));
+}

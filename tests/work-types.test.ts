@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type {Task} from "../lib/domain/schedule.ts";
-import {deleteWorkType,renameWorkType,replaceWorkType} from "../lib/domain/work-types.ts";
+import {restoreWorkTypeColors,deleteWorkType,renameWorkType,replaceWorkType} from "../lib/domain/work-types.ts";
 
 const task=(id:string,type:string):Task=>({id,title:id,type,projectIds:["p"],order:{p:0},start:"2026-09-01",end:"2026-09-02",status:"未开始"});
 
@@ -34,4 +34,12 @@ test("renaming rejects an empty or duplicate work type name without changing dat
     assert.equal(result.error,error);
     assert.equal(result.colors,colors);
   }
+});
+
+test("restoring appearance recolors existing types and preserves catalog membership and order",()=>{
+  const current={写作:"#aaaaaa",自定义:"#bbbbbb",新分类:"#cccccc"};
+  const defaults={已删除:"#000000",自定义:"#111111",写作:"#222222"};
+  assert.deepEqual(Object.entries(restoreWorkTypeColors(current,defaults)),[
+    ["写作","#222222"],["自定义","#111111"],["新分类","#cccccc"]
+  ]);
 });

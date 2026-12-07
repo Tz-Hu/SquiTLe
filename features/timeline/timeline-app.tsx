@@ -44,9 +44,9 @@ import {projectTasksToTodo,reconcileTodoList} from "@/lib/domain/todo-projection
 import {Tooltip,TooltipProvider,TooltipTrigger,TooltipContent} from "@/components/ui/tooltip";
 import {advanceScheduleDocument,backupFilename, createBackup, CURRENT_DATA_VERSION, loadScheduleDocument, parseBackup, type PersistedState,type ScheduleDocument} from "@/lib/persistence/persistence";
 import {extractMemoLinks} from "@/lib/domain/memo-links";
-import {clampSettingsNavWidth,SETTINGS_NAV_MAX,SETTINGS_NAV_MIN} from "@/lib/presentation/settings-layout";
+import {migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_NAV_MAX,SETTINGS_NAV_MIN} from "@/lib/presentation/settings-layout";
 import {clampTaskColumnWidth,collapsedSummaryBounds,COLLAPSED_PROJECT_HEIGHT,PROJECT_COLUMN_WIDTH,TASK_COLUMN_DEFAULT,TASK_COLUMN_MAX,TASK_COLUMN_MIN} from "@/lib/presentation/timeline-layout";
-import {replaceWorkType,deleteWorkType,renameWorkType,renameWorkTypeColorMap} from "@/lib/domain/work-types";
+import {restoreWorkTypeColors,replaceWorkType,deleteWorkType,renameWorkType,renameWorkTypeColorMap} from "@/lib/domain/work-types";
 import {reconcileTracks,taskTypeForTrack,tracksFromTasks,type TaskTrack} from "@/lib/domain/tracks";
 import {createBrowserScheduleStorage,createLocalId,getOrCreateDeviceId,LEGACY_DOCUMENT_BACKUP_KEY,timelineDocumentKey,type ScheduleStorage} from "@/lib/persistence/storage";
 import {obstaclesNearRoute} from "@/lib/presentation/connection-routing";
@@ -94,9 +94,9 @@ const arrowSizeByLevel:Record<ArrowLevel,number>={small:4,regular:5,large:7,xlar
 const subscribeToHydration=()=>()=>{};
 
 type PersonalDefaults=Partial<{
-  general:{editorMode:EditorMode};
-  timeline:{todayMarkerStyle:TodayMarkerStyle;weekStart:0|1;dayWidth:number;timelineRowHeight:number;insertionDelay:number;weekends:boolean;weekBoundaries:boolean};
-  tasks:{defaultDays:number;defaultTaskType:TaskType;allowTaskOverlap:boolean;hoverSpeed:"fast"|"medium"|"slow";taskHoverHints:boolean;completedMode:"fade"|"normal"|"hide";barHeight:number;barRadius:number;barFill:number;completedOpacity:number};
+  general:{editorMode?:EditorMode;hoverSpeed?:"fast"|"medium"|"slow";taskHoverHints?:boolean;insertionDelay?:number};
+  timeline:{todayMarkerStyle:TodayMarkerStyle;weekStart:0|1;dayWidth:number;timelineRowHeight:number;weekends:boolean;weekBoundaries:boolean};
+  tasks:{defaultDays:number;defaultTaskType:TaskType;allowTaskOverlap:boolean;completedMode:"fade"|"normal"|"hide";barHeight:number;barRadius:number;barFill:number;completedOpacity:number};
   links:{handleGap:number;handleWidth:number;autoConnectionSides:boolean;lineOpacity:number;edgeLevel:EdgeLevel;arrowLevel:ArrowLevel;arrowShape:ArrowShape};
   inbox:{inboxKind:InboxKind;inboxCompleted:"show"|"hide"};
   appearance:{theme:"light"|"dark"|"system";primaryColor:string;collapsedProjectColor:string;collapsedOpacity:number;colors:Record<string,string>;tablePalettes:TablePalettes};
@@ -190,6 +190,7 @@ function TimelineWorkspace() {
   const [editingEdge,setEditingEdge]=useState<Dependency|null>(null);
   const [edgeSourceOutputs,setEdgeSourceOutputs]=useState<TaskOutput[]>([]);
   const [newEdgeOutput,setNewEdgeOutput]=useState("");
+  const [confirmPreferenceReset,setConfirmPreferenceReset]=useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsCategory,setSettingsCategory]=useState<"general"|"sync"|"timeline"|"tasks"|"links"|"inbox"|"appearance">("general");
   const [editorMode,setEditorMode]=useState<EditorMode>("adjacent");
@@ -199,8 +200,8 @@ function TimelineWorkspace() {
   const settingsPanelRef=useRef<HTMLDivElement>(null);
   const settingsLayoutRef=useRef<HTMLDivElement>(null);
   const [panelTop,setPanelTop]=useState(88);
-  const [settingsWidth,setSettingsWidth]=useState(()=>{if(typeof window==="undefined")return 760;const saved=Number(localStorage.getItem(SETTINGS_WIDTH_KEY));return Number.isFinite(saved)?Math.max(620,Math.min(1040,saved)):760;});
-  const [settingsNavWidth,setSettingsNavWidth]=useState(()=>{if(typeof window==="undefined")return 180;const saved=Number(localStorage.getItem(SETTINGS_NAV_WIDTH_KEY));return Number.isFinite(saved)?Math.max(SETTINGS_NAV_MIN,Math.min(SETTINGS_NAV_MAX,saved)):180;});
+  const [settingsWidth,setSettingsWidth]=useState(()=>{if(typeof window==="undefined")return 760;return storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),620,1040)??760;});
+  const [settingsNavWidth,setSettingsNavWidth]=useState(()=>{if(typeof window==="undefined")return 180;return storedSettingsWidth(localStorage.getItem(SETTINGS_NAV_WIDTH_KEY),SETTINGS_NAV_MIN,SETTINGS_NAV_MAX)??180;});
   const settingsNavWidthRef=useRef(settingsNavWidth);
   const settingsNavDrag=useRef<{pointerId:number}|null>(null);
   const settingsWidthRef=useRef(settingsWidth);
@@ -264,7 +265,7 @@ function TimelineWorkspace() {
   const taskPanelMode=editorMode==="panel"&&wideScreen;
   const adjacentAnchor=editorMode==="adjacent" ? editorAnchor : null;
   const rememberSettingsWidth=useCallback((width:number)=>{const next=Math.max(620,Math.min(1040,Math.round(width)));settingsWidthRef.current=next;setSettingsWidth(next);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}return next;},[]);
-  const captureSettingsWidth=useCallback(()=>{const element=settingsPanelRef.current;if(panelMode&&element)rememberSettingsWidth(element.getBoundingClientRect().width);},[panelMode,rememberSettingsWidth]);
+  const captureSettingsWidth=useCallback(()=>{const element=settingsPanelRef.current;if(wideScreen&&element)rememberSettingsWidth(element.getBoundingClientRect().width);},[wideScreen,rememberSettingsWidth]);
   const rememberSettingsNavWidth=useCallback((width:number,layoutWidth:number)=>{const next=clampSettingsNavWidth(width,layoutWidth);settingsNavWidthRef.current=next;setSettingsNavWidth(next);try{localStorage.setItem(SETTINGS_NAV_WIDTH_KEY,String(next));}catch{}return next;},[]);
   const resizeSettingsNav=useCallback((clientX:number)=>{const layout=settingsLayoutRef.current;if(!layout)return;const rect=layout.getBoundingClientRect();rememberSettingsNavWidth(clientX-rect.left,rect.width);},[rememberSettingsNavWidth]);
   const startSettingsNavResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(event.button!==0||!event.isPrimary)return;event.preventDefault();settingsNavDrag.current={pointerId:event.pointerId};event.currentTarget.setPointerCapture(event.pointerId);resizeSettingsNav(event.clientX);};
@@ -276,11 +277,12 @@ function TimelineWorkspace() {
   const moveTaskColumnResize=(event:React.PointerEvent<HTMLButtonElement>)=>{const active=taskColumnDrag.current;if(!active||active.pointerId!==event.pointerId)return;event.preventDefault();rememberTaskColumnWidth(active.startWidth+event.clientX-active.startX);};
   const endTaskColumnResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(taskColumnDrag.current?.pointerId!==event.pointerId)return;taskColumnDrag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);};
   const keyTaskColumnResize=(event:React.KeyboardEvent<HTMLButtonElement>)=>{let next=taskColumnWidth;if(event.key==="ArrowLeft")next-=8;else if(event.key==="ArrowRight")next+=8;else if(event.key==="Home")next=TASK_COLUMN_MIN;else if(event.key==="End")next=TASK_COLUMN_MAX;else return;event.preventDefault();rememberTaskColumnWidth(next);};
-  const editorPresentation={
-    className:panelMode?"side-editor":undefined,
-    style:panelMode?{top:panelTop,left:16,translate:"none",transform:"none",width:360,maxWidth:"calc(100vw - 32px)",maxHeight:`calc(100dvh - ${panelTop+16}px)`,overflowY:"auto" as const}:undefined,
-    onInteractOutside:(event:Event)=>{if(panelMode&&(event.target as Element)?.closest?.('button,input,select,textarea,[role="menuitem"],[role="option"],[role="button"]'))event.preventDefault();}
-  };
+  const sidePresentation=(active:boolean,width:number)=>({
+    className:active?"side-editor":undefined,
+    style:active?{top:panelTop,left:16,translate:"none",transform:"none",width,maxWidth:"calc(100vw - 32px)",maxHeight:`calc(100dvh - ${panelTop+16}px)`}:undefined,
+    onInteractOutside:(event:Event)=>{if(active&&(event.target as Element)?.closest?.('button,input,select,textarea,[role="menuitem"],[role="option"],[role="button"]'))event.preventDefault();}
+  });
+  const editorPresentation=sidePresentation(panelMode,360);
   const [theme,setTheme]=useState<"light"|"dark"|"system">("system");
   const [primaryColor,setPrimaryColor]=useState("#4C7EF3");
   const [collapsedProjectColor,setCollapsedProjectColor]=useState(categoryDefaults.整理);
@@ -418,11 +420,11 @@ function TimelineWorkspace() {
 
   useEffect(()=>{
     const element=settingsPanelRef.current;
-    if(!element||!panelMode||!settingsOpen)return;
+    if(!element||!wideScreen||!settingsOpen)return;
     const observer=new ResizeObserver(()=>{const width=Math.round(element.getBoundingClientRect().width),next=Math.max(620,Math.min(1040,width));if(Math.abs(settingsWidthRef.current-next)<=1)return;settingsWidthRef.current=next;setSettingsWidth(next);setSettingsResizing(true);if(settingsResizeTimer.current)clearTimeout(settingsResizeTimer.current);settingsResizeTimer.current=setTimeout(()=>setSettingsResizing(false),120);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}});
     observer.observe(element);return()=>{observer.disconnect();if(settingsResizeTimer.current)clearTimeout(settingsResizeTimer.current);settingsResizeTimer.current=null;setSettingsResizing(false);};
-  },[panelMode,settingsOpen]);
-  useEffect(()=>{const layout=settingsLayoutRef.current;if(!layout||!settingsOpen)return;const observer=new ResizeObserver(()=>{const next=clampSettingsNavWidth(settingsNavWidthRef.current,layout.getBoundingClientRect().width);if(next!==settingsNavWidthRef.current)rememberSettingsNavWidth(next,layout.getBoundingClientRect().width);});observer.observe(layout);return()=>observer.disconnect();},[settingsOpen,rememberSettingsNavWidth]);
+  },[wideScreen,settingsOpen]);
+  useEffect(()=>{const layout=settingsLayoutRef.current;if(!layout||!settingsOpen||!wideScreen)return;const observer=new ResizeObserver(()=>{const next=clampSettingsNavWidth(settingsNavWidthRef.current,layout.getBoundingClientRect().width);if(next!==settingsNavWidthRef.current)rememberSettingsNavWidth(next,layout.getBoundingClientRect().width);});observer.observe(layout);return()=>observer.disconnect();},[settingsOpen,wideScreen,rememberSettingsNavWidth]);
 
   const applyPersistedState=(state:PersistedState,origin:"restore"|"edit"="restore")=>{
         if(origin==="restore")localEditTracker.current.restore();
@@ -450,7 +452,7 @@ function TimelineWorkspace() {
         if(["thin","regular","thick","bold"].includes(state.edgeLevel))setEdgeLevel(state.edgeLevel);
         if(["small","regular","large","xlarge"].includes(state.arrowLevel))setArrowLevel(state.arrowLevel);
         setArrowShape(restoreArrowShape(state.arrowShape));
-        if(state.personalDefaults&&typeof state.personalDefaults==="object")setPersonalDefaults(state.personalDefaults);
+        setPersonalDefaults(migrateInteractionDefaults(state.personalDefaults??{}));
         if(typeof state.autoConnectionSides==="boolean")setAutoConnectionSides(state.autoConnectionSides);
         if(Number.isFinite(state.defaultDays))setDefaultDays(Math.max(1,Math.min(365,Math.round(state.defaultDays))));
         if(Number.isFinite(state.timelineRowHeight))setTimelineRowHeight(nearestPreset(state.timelineRowHeight,[48,64,76,88]));
@@ -463,7 +465,7 @@ function TimelineWorkspace() {
         if(["fade","normal","hide"].includes(state.completedMode))setCompletedMode(state.completedMode);
         if(Number.isFinite(state.insertionDelay))setInsertionDelay(nearestPreset(state.insertionDelay,[150,300,600]));
         if(state.inboxCompleted==="show"||state.inboxCompleted==="hide")setInboxCompleted(state.inboxCompleted);
-        {const rawWidth=localStorage.getItem(SETTINGS_WIDTH_KEY),directWidth=Number(rawWidth);if(rawWidth!==null&&Number.isFinite(directWidth))rememberSettingsWidth(directWidth);else if(Number.isFinite(state.settingsWidth))rememberSettingsWidth(state.settingsWidth);}
+        {const width=storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),620,1040)??storedSettingsWidth(state.settingsWidth,620,1040);if(width!==undefined)rememberSettingsWidth(width);}
         const savedSize=state.inboxSize as {width?:number;height?:number}|undefined;
         if(Number.isFinite(savedSize?.width)&&Number.isFinite(savedSize?.height))setInboxSize({width:Math.max(260,Math.min(720,savedSize!.width!)),height:Math.max(160,Math.min(720,savedSize!.height!))});
         setHistory(historyOf(restored));
@@ -1057,7 +1059,7 @@ function TimelineWorkspace() {
   const saveOnEnter = (event:React.KeyboardEvent<HTMLElement>,save:()=>void) => {
     if(event.key!=="Enter"||event.defaultPrevented||event.repeat||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||event.shiftKey||event.ctrlKey||event.altKey||event.metaKey)return;
     const target=event.target as HTMLElement;
-    if(!event.currentTarget.contains(target)||target.closest('select,[data-enter-action="local"],[role="combobox"],[role="listbox"],[contenteditable="true"]'))return;
+    if(!event.currentTarget.contains(target)||target.closest('select,summary,[data-enter-action="local"],[role="combobox"],[role="listbox"],[contenteditable="true"]'))return;
     // Actual action buttons retain Enter. Radio/checkbox tiles use Space for
     // selection, so Enter remains the editor-wide save shortcut after a choice.
     const button=target.closest("button");
@@ -1105,6 +1107,9 @@ function TimelineWorkspace() {
     setEditingTrack(null);
   };
   const saveTrack=(archive=false)=>{if(editingTrack)commitTrack(editingTrack,archive);};
+  const openSettingsAfterMenu=(key:string)=>{
+    pendingMenuEditor.current={key,open:()=>{setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}};
+  };
   const finishMenuClose=(event:Event,key:string)=>{
     const pending=pendingMenuEditor.current;
     if(pending?.key!==key)return;
@@ -1939,15 +1944,15 @@ function TimelineWorkspace() {
     setPendingWorkTypeDelete(null);setNotice(t("工作类型已删除，相关事项已转入“{0}”。",t(replacement)));
   };
   const resetSettings=(category= settingsCategory)=>{
-    if(category==="general"){const d=personalDefaults.general;setEditorMode(restoreEditorMode(d?.editorMode));}
-    if(category==="timeline"){const d=personalDefaults.timeline;setTodayMarkerStyle(restoreTodayMarkerStyle(d?.todayMarkerStyle));setWeekStart(d?.weekStart??1);setDayWidth(nearestPreset(d?.dayWidth??54,[36,54,68,80]));setTimelineRowHeight(nearestPreset(d?.timelineRowHeight??64,[48,64,76,88]));setInsertionDelay(nearestPreset(d?.insertionDelay??300,[150,300,600]));setAppearance(current=>({...current,weekends:d?.weekends??true,weekBoundaries:d?.weekBoundaries??true}));}
-    if(category==="tasks"){const d=personalDefaults.tasks;setDefaultDays(d?.defaultDays??4);setDefaultTaskType(d?.defaultTaskType&&colors[d.defaultTaskType]?d.defaultTaskType:fallbackType);setAllowTaskOverlap(d?.allowTaskOverlap??false);setHoverSpeed(d?.hoverSpeed??"medium");setTaskHoverHints(d?.taskHoverHints??true);setCompletedMode(d?.completedMode??"fade");setAppearance(current=>({...current,barHeight:snapAppearanceValue("barHeight",d?.barHeight??24),barRadius:snapAppearanceValue("barRadius",d?.barRadius??4),barFill:snapAppearanceValue("barFill",d?.barFill??16),completedOpacity:snapAppearanceValue("completedOpacity",d?.completedOpacity??55)}));}
+    if(category==="general"){const d=personalDefaults.general;setEditorMode(restoreEditorMode(d?.editorMode));setHoverSpeed(d?.hoverSpeed??"medium");setTaskHoverHints(d?.taskHoverHints??true);setInsertionDelay(nearestPreset(d?.insertionDelay??300,[150,300,600]));}
+    if(category==="timeline"){const d=personalDefaults.timeline;setTodayMarkerStyle(restoreTodayMarkerStyle(d?.todayMarkerStyle));setWeekStart(d?.weekStart??1);setDayWidth(nearestPreset(d?.dayWidth??54,[36,54,68,80]));setTimelineRowHeight(nearestPreset(d?.timelineRowHeight??64,[48,64,76,88]));setAppearance(current=>({...current,weekends:d?.weekends??true,weekBoundaries:d?.weekBoundaries??true}));}
+    if(category==="tasks"){const d=personalDefaults.tasks;setDefaultDays(d?.defaultDays??4);setDefaultTaskType(d?.defaultTaskType&&colors[d.defaultTaskType]?d.defaultTaskType:fallbackType);setAllowTaskOverlap(d?.allowTaskOverlap??false);setCompletedMode(d?.completedMode??"fade");setAppearance(current=>({...current,barHeight:snapAppearanceValue("barHeight",d?.barHeight??24),barRadius:snapAppearanceValue("barRadius",d?.barRadius??4),barFill:snapAppearanceValue("barFill",d?.barFill??16),completedOpacity:snapAppearanceValue("completedOpacity",d?.completedOpacity??55)}));}
     if(category==="links"){const d=personalDefaults.links;setHandleGap(nearestPreset(d?.handleGap??4,[2,4,8,12]));setHandleWidth(nearestPreset(d?.handleWidth??6,[4,6,8,10]));setAutoConnectionSides(d?.autoConnectionSides??true);setEdgeLevel(d?.edgeLevel??"regular");setArrowLevel(d?.arrowLevel??"regular");setArrowShape(restoreArrowShape(d?.arrowShape));setAppearance(current=>({...current,lineOpacity:snapAppearanceValue("lineOpacity",d?.lineOpacity??22)}));}
     if(category==="inbox"){const d=personalDefaults.inbox;setInboxKind(d?.inboxKind??"checklist");setInboxCompleted(d?.inboxCompleted??"show");}
-    if(category==="appearance"){const d=personalDefaults.appearance;setTheme(d?.theme??"system");setPrimaryColor(d?.primaryColor??"#4C7EF3");setCollapsedProjectColor(d?.collapsedProjectColor??categoryDefaults.整理);setAppearance(current=>({...current,collapsedOpacity:snapAppearanceValue("collapsedOpacity",d?.collapsedOpacity??60)}));setColors(d?.colors?restoreCategories(d.colors):categoryDefaults);setTablePalettes(d?.tablePalettes?migrateTablePalettes(d.tablePalettes,2):defaultTablePalettes);}
+    if(category==="appearance"){const d=personalDefaults.appearance;setTheme(d?.theme??"system");setPrimaryColor(d?.primaryColor??"#4C7EF3");setCollapsedProjectColor(d?.collapsedProjectColor??categoryDefaults.整理);setAppearance(current=>({...current,collapsedOpacity:snapAppearanceValue("collapsedOpacity",d?.collapsedOpacity??60)}));setColors(current=>restoreWorkTypeColors(current,d?.colors?restoreCategories(d.colors):categoryDefaults));setTablePalettes(d?.tablePalettes?migrateTablePalettes(d.tablePalettes,2):defaultTablePalettes);}
   };
   const saveCategoryDefault=()=>{
-    const value=settingsCategory==="general"?{editorMode}:settingsCategory==="timeline"?{todayMarkerStyle,weekStart,dayWidth,timelineRowHeight,insertionDelay,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,hoverSpeed,taskHoverHints,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted}:{theme,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
+    const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted}:{theme,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
     setPersonalDefaults(current=>({...current,[settingsCategory]:value} as PersonalDefaults));setNotice("当前选项已设为个人默认。");
   };
   const applyColorPreset=(preset:ColorPreset)=>{setPrimaryColor(preset.primary);setColors(current=>{const palette=Object.values(preset.categories);return Object.fromEntries(Object.keys(current).map((name,index)=>[name,preset.categories[name]??palette[index%palette.length]??fallbackColor]));});setTablePalettes(current=>({...current,[preset.mode]:{...preset.table}}));if(theme!==preset.mode)setTheme(preset.mode);};
@@ -1975,8 +1980,10 @@ function TimelineWorkspace() {
   };
   const resetAllSettings=()=>{(["general","timeline","tasks","links","inbox","appearance"] as const).forEach(resetSettings);};
   const onInboxSizeChange=useCallback((size:{width:number;height:number})=>setInboxSize(size),[]);
-  const settingsPresentation=panelMode?{...editorPresentation,style:{...editorPresentation.style,width:settingsWidth,minWidth:"min(620px, calc(100vw - 32px))",maxWidth:"min(1040px, calc(100vw - 32px))"}}:editorPresentation;
-  const workspaceInset=panelMode?(settingsOpen?`min(${settingsWidth+16}px, calc(100vw - 16px))`:((taskPanelMode&&editing)||newProjectOpen?"376px":"0px")):"0px";
+  const settingsPresentation=sidePresentation(wideScreen,settingsWidth);
+  const workspaceInset=wideScreen&&settingsOpen?`min(${settingsWidth+16}px, calc(100vw - 16px))`:
+    (taskPanelMode&&editing)||(panelMode&&newProjectOpen)?"376px":"0px";
+  const settingsPages=([['general',t('交互')],['timeline',timelineTitle],['tasks',t('事项')],['links',t('连线')],['inbox',inboxTitle],['appearance',t('外观与颜色')],['sync',t('数据与同步')]] as const);
   const syncStatusLabel=syncProvider==="local"?t("数据保存在此浏览器"):t(syncStatus==="syncing"?"正在同步":syncStatus==="synced"?"云端已同步":syncStatus==="conflict"?"同步需要处理":"云同步未完成");
   const taskColumnDivider=(tabIndex=-1)=><button type="button" role="separator" aria-orientation="vertical" aria-label={t("拖动调整事项列宽度")} aria-valuemin={TASK_COLUMN_MIN} aria-valuemax={TASK_COLUMN_MAX} aria-valuenow={taskColumnWidth} tabIndex={tabIndex} className="timeline-column-divider" onPointerDown={startTaskColumnResize} onPointerMove={moveTaskColumnResize} onPointerUp={endTaskColumnResize} onPointerCancel={endTaskColumnResize} onLostPointerCapture={endTaskColumnResize} onKeyDown={keyTaskColumnResize}/>;
   const hoveredDependency=hoveredEdge?edges.find(edge=>edge.id===hoveredEdge.id):undefined;
@@ -1993,8 +2000,8 @@ function TimelineWorkspace() {
     {notice&&<div role="status" className="app-toast fixed left-1/2 top-3 z-[150] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg" onMouseEnter={()=>setNoticeHovered(true)} onMouseLeave={()=>setNoticeHovered(false)} onFocusCapture={()=>setNoticeHovered(true)} onBlurCapture={()=>setNoticeHovered(false)}><span>{t(notice)}</span>{projectUndoSeconds>0&&<button className="toast-undo" onClick={undoProjectDelete}>{t("撤回")} <span>{projectUndoSeconds}s</span></button>}<button aria-label={t("关闭提示")} onClick={()=>{setNotice("");setNoticeHovered(false);projectDeleteBackup.current=null;setProjectUndoSeconds(0);}}><X size={15}/></button></div>}
     <header ref={headerRef} className="toolbar border-b border-[var(--border)] bg-[var(--card)]">
       <div className="toolbar-brand">
-        <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="squitle-menu" aria-label={t("展开菜单")} title="Squitle"><img src="/brand/squitle-pixel.png" alt="" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start">
-          <DropdownMenuItem onSelect={()=>{setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}}><Settings/>{t("设置")}</DropdownMenuItem>
+        <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="squitle-menu" aria-label={t("展开菜单")} title="Squitle"><img src="/brand/squitle-pixel.png" alt="" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" onCloseAutoFocus={event=>finishMenuClose(event,"main-settings")}>
+          <DropdownMenuItem onSelect={()=>openSettingsAfterMenu("main-settings")}><Settings/>{t("设置")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={()=>setArchiveOpen("project")}><Archive/>{t("已归档项目")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={()=>setArchiveOpen("track")}><Archive/>{t("已归档任务轨")}</DropdownMenuItem>
           {archivedTasks.length>0 && <DropdownMenuItem onSelect={()=>setArchiveOpen("task")}><Archive/>{t("已归档事项")}</DropdownMenuItem>}
@@ -2026,8 +2033,8 @@ function TimelineWorkspace() {
           </PopoverContent>
         </Popover>
         <Popover><PopoverTrigger asChild><Button variant="ghost" size="icon" aria-label={t("操作帮助")}><CircleHelp/></Button></PopoverTrigger><PopoverContent align="end"><div className="help-list"><strong>{t("操作帮助")}</strong>{["拖动事项边缘：调整日期或拉出连线","拖动空白处：平移时间","单击事项或连线：选中","双击事项：编辑；双击空白：新建","Ctrl / ⌘ + C：复制选中事项","Ctrl / ⌘ + X：剪切选中事项","单击空白日期后 Ctrl / ⌘ + V：从该处粘贴","Delete / Backspace：删除选中项","Ctrl / ⌘ + Z：撤销","编辑和设置中 Enter：保存"].map(item=><p key={item}>{t(item)}</p>)}</div></PopoverContent></Popover>
-        <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("外观与更多设置")}><Ellipsis/></Button></DropdownMenuTrigger><DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={()=>{setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}}><Settings/>{t("外观与设置")}</DropdownMenuItem>
+        <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("外观与更多设置")}><Ellipsis/></Button></DropdownMenuTrigger><DropdownMenuContent align="end" onCloseAutoFocus={event=>finishMenuClose(event,"more-settings")}>
+          <DropdownMenuItem onSelect={()=>openSettingsAfterMenu("more-settings")}><Settings/>{t("外观与设置")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={()=>void openExample()}><BookOpen/>{t("打开示例")}</DropdownMenuItem>
         </DropdownMenuContent></DropdownMenu>
       </div>
@@ -2283,18 +2290,24 @@ function TimelineWorkspace() {
       </DialogContent>
     </Dialog>
     <Dialog modal={!panelMode} open={newProjectOpen} onOpenChange={open => { setNewProjectOpen(open); if (!open) {setNewProjectName("");setEditingProjectId(null);} }}><DialogContent {...editorPresentation} data-panel={panelMode ? "true" : undefined} className="border-[var(--border)] bg-[var(--card)] sm:max-w-[420px]"><DialogHeader><DialogTitle>{t(editingProjectId?"重命名项目":"添加项目")}</DialogTitle><DialogDescription>{t(editingProjectId?"修改项目名称，不会影响其中的事项。":"新项目会立即出现在左侧项目栏中。")}</DialogDescription></DialogHeader><div className="grid gap-2 py-2"><Label htmlFor="project-name">{t("项目名称")}</Label><Input id="project-name" autoFocus value={newProjectName} onChange={e => setNewProjectName(e.target.value)} onCompositionStart={()=>{projectNameComposing.current=true;}} onCompositionEnd={()=>{window.setTimeout(()=>{projectNameComposing.current=false;},0);}} onKeyDown={e=>{if(projectNameComposing.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;saveOnEnter(e,saveProject);}} placeholder={t("例如：研究项目 A")} /></div><DialogFooter><Button variant="outline" onClick={() => setNewProjectOpen(false)}>{t("取消")}</Button><Button onClick={saveProject} disabled={!newProjectName.trim() || projects.some(project => project.id!==editingProjectId&&project.name.toLocaleLowerCase() === newProjectName.trim().toLocaleLowerCase())} className="bg-[var(--secondary)] text-[var(--foreground)] hover:bg-[var(--accent)]">{t(editingProjectId?"保存":"添加项目")}</Button></DialogFooter></DialogContent></Dialog>
-    <Dialog modal={!panelMode} open={settingsOpen} onOpenChange={open=>{if(!open)captureSettingsWidth();setSettingsOpen(open);}}><DialogContent ref={settingsPanelRef} onKeyDown={event=>saveOnEnter(event,finishSettings)} {...settingsPresentation} data-panel={panelMode ? "true" : undefined} className={`max-h-[90vh] bg-[var(--card)] sm:max-w-[900px] ${panelMode?"settings-resizable":""}`}><DialogHeader><DialogTitle>{t("设置")}</DialogTitle><DialogDescription>{t("按类别调整 TimeLine、事项和 TodoList。")}</DialogDescription></DialogHeader>
+    <Dialog modal={!wideScreen} open={settingsOpen} onOpenChange={open=>{if(!open)captureSettingsWidth();setSettingsOpen(open);}}><DialogContent ref={settingsPanelRef} onKeyDown={event=>saveOnEnter(event,finishSettings)} {...settingsPresentation} data-panel={wideScreen ? "true" : undefined} className={`settings-window max-h-[90vh] bg-[var(--card)] sm:max-w-[900px] ${wideScreen?"settings-resizable":""}`}><DialogHeader><DialogTitle>{t("设置")}</DialogTitle><DialogDescription>{t("按类别调整 TimeLine、事项和 TodoList。")}</DialogDescription></DialogHeader>
       <div ref={settingsLayoutRef} className="settings-layout" style={{"--settings-nav-width":`${settingsNavWidth}px`} as React.CSSProperties}>
-        <nav className="settings-nav" aria-label={t("设置分类")}>{([['general',t('通用')],['sync',t('云同步')],['timeline',timelineTitle],['tasks',t('事项')],['links',t('连线与操作')],['inbox',inboxTitle],['appearance',t('外观与颜色')]] as const).map(([value,label])=><button key={value} aria-current={settingsCategory===value?"page":undefined} onClick={()=>setSettingsCategory(value)}>{label}</button>)}</nav>
+        <nav className="settings-nav" aria-label={t("设置分类")}>{settingsPages.map(([value,label])=><button key={value} aria-current={settingsCategory===value?"page":undefined} onClick={()=>setSettingsCategory(value)}>{label}</button>)}</nav>
         <button type="button" className="settings-nav-divider" role="separator" aria-orientation="vertical" aria-label={t("拖动调整设置导航宽度")} aria-valuemin={SETTINGS_NAV_MIN} aria-valuemax={SETTINGS_NAV_MAX} aria-valuenow={settingsNavWidth} title={t("拖动调整设置导航宽度")} onPointerDown={startSettingsNavResize} onPointerMove={moveSettingsNavResize} onPointerUp={endSettingsNavResize} onPointerCancel={endSettingsNavResize} onLostPointerCapture={endSettingsNavResize} onKeyDown={keySettingsNavResize}/>
-        <div className="settings-detail">
+        <div className="settings-detail" key={settingsCategory}>
+          <div className="flex items-center justify-between gap-3">
+            <h3>{settingsPages.find(([key])=>key===settingsCategory)?.[1]}</h3>
+            {settingsCategory!=="sync"&&<DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("本页选项")}><Ellipsis size={18}/></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end"><DropdownMenuItem onSelect={saveCategoryDefault}>{t("设为本页默认")}</DropdownMenuItem><DropdownMenuItem onSelect={()=>resetSettings()}>{t("恢复本页默认")}</DropdownMenuItem></DropdownMenuContent>
+            </DropdownMenu>}
+          </div>
           {settingsCategory==="general"&&<>
-            <h3>{t("通用")}</h3>
             <div className="setting-row"><div><strong>{t("编辑展示方式")}</strong><p>{t("选择编辑事项和新建内容的展示方式。")}</p></div><Tabs value={editorMode} onValueChange={value=>setEditorMode(restoreEditorMode(value))}><TabsList><TabsTrigger value="adjacent">{t("事项旁浮窗")}</TabsTrigger><TabsTrigger value="panel">{t("左侧展开")}</TabsTrigger><TabsTrigger value="dialog">{t("弹窗")}</TabsTrigger></TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("数据存储")}</strong><p>{t("项目、事项和设置保存在当前浏览器。请定期导出 JSON 备份；清除浏览器数据或更换设备不会自动同步。")}</p></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={chooseJsonImport}><Upload className="size-4"/>{t("导入 JSON")}</Button><Button variant="outline" onClick={exportJson}><Download className="size-4"/>{t("导出 JSON")}</Button></div></div>
+            <div className="setting-row"><div><strong>{t("悬停扩张速度")}</strong></div><Tabs value={hoverSpeed} onValueChange={value=>setHoverSpeed(value as typeof hoverSpeed)}><TabsList><TabsTrigger value="fast">{t("快")}</TabsTrigger><TabsTrigger value="medium">{t("中")}</TabsTrigger><TabsTrigger value="slow">{t("慢")}</TabsTrigger></TabsList></Tabs></div>
+            <div className="setting-row"><div><strong>{t("事项悬停操作提示")}</strong><p>{t("悬停事项时显示可执行操作。")}</p></div><Switch checked={taskHoverHints} onCheckedChange={setTaskHoverHints} aria-label={t("事项悬停操作提示")}/></div>
+            <div className="setting-row"><div><strong>{t("插入新行等待时间")}</strong><p>{t("事项停在两行之间后，提示和完整行依次展开。")}</p></div><PresetTabs value={insertionDelay} onChange={value=>setInsertionDelay(Number(value))} options={[[t("快"),150],[t("中"),300],[t("慢"),600]]}/></div>
           </>}
           {settingsCategory==="sync"&&<>
-            <h3>{t("云同步")}</h3>
             <div className="setting-row"><div><strong>{t("同步方式")}</strong><p>{t("本地保存始终开启；启用云端后，修改会自动同步到自己的其他设备。")}</p></div><Tabs value={syncProvider} onValueChange={value=>value==="sites"?enableCloudSync():value==="webdav"?selectWebDav():disableCloudSync()}><TabsList><TabsTrigger value="local">{t("仅本地")}</TabsTrigger><TabsTrigger value="sites">{t("Squitle 云端")}</TabsTrigger><TabsTrigger value="webdav">WebDAV</TabsTrigger></TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("默认数据源")}</strong><p>{t("首次连接时按此选项处理；两端同时修改时会保留双方版本并询问，避免覆盖新编辑。")}</p></div><Tabs value={syncDataPreference} onValueChange={rememberSyncDataPreference}><TabsList><TabsTrigger value="ask">{t("每次询问")}</TabsTrigger><TabsTrigger value="merge">{t("自动合并")}</TabsTrigger><TabsTrigger value="cloud">{t("优先云端")}</TabsTrigger><TabsTrigger value="device">{t("优先此设备")}</TabsTrigger></TabsList></Tabs></div>
             {syncProvider==="webdav"&&<fieldset className="settings-section"><legend>{t("WebDAV 连接")}</legend>
@@ -2309,30 +2322,31 @@ function TimelineWorkspace() {
               <div className="setting-row"><div><strong>{t("同步状态")}</strong><p>{lastSyncedAt?t("上次同步：{0}",new Date(lastSyncedAt).toLocaleString(language==="zh"?"zh-CN":"en-US")):t("尚未完成首次同步")}</p></div><Button variant="outline" disabled={syncProvider==="local"||(syncProvider==="webdav"&&!webDavEnabled)||syncStatus==="syncing"} onClick={()=>void performCloudSync()}><RefreshCw className={`size-4 ${syncStatus==="syncing"?"animate-spin":""}`}/>{t(syncStatus==="syncing"?"正在同步":"立即同步")}</Button></div>
             </>}
             <fieldset className="settings-section"><legend>{t("同步安全")}</legend><p className="meta">{t("首次连接或两台设备同时修改时，Squitle 会让你选择保留哪个版本，并在当前浏览器保存被替换版本的恢复副本。")}</p></fieldset>
+            <div className="setting-row"><div><strong>{t("数据存储")}</strong><p>{t("导出当前排期和设置，或从 JSON 备份恢复。")}</p></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={chooseJsonImport}><Upload className="size-4"/>{t("导入 JSON")}</Button><Button variant="outline" onClick={exportJson}><Download className="size-4"/>{t("导出 JSON")}</Button></div></div>
+            <fieldset className="settings-section"><legend>{t("TimeLine 管理")}</legend><div className="timeline-manager-list">{timelines.map(entry=><div key={entry.documentId} className="timeline-manager-row" data-active={entry.documentId===activeTimelineId||undefined}><Button type="button" size="sm" variant={entry.documentId===activeTimelineId?"secondary":"outline"} onClick={()=>void switchTimeline(entry.documentId)} disabled={entry.documentId===activeTimelineId}>{t(entry.documentId===activeTimelineId?"当前":"打开")}</Button><Input data-enter-action="local" maxLength={80} value={timelineDrafts[entry.documentId]??entry.title} onChange={event=>setTimelineDrafts(current=>({...current,[entry.documentId]:event.target.value}))} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void commitTimelineRename(entry);}}} aria-label={t("TimeLine 名称")}/><Button type="button" size="icon" variant="ghost" aria-label={t("保存名称")} onClick={()=>void commitTimelineRename(entry)}><Check className="size-4"/></Button><Button type="button" size="icon" variant="ghost" className="text-[var(--destructive)]" aria-label={t("删除 TimeLine：{0}",entry.title)} disabled={timelines.length<=1} onClick={()=>setPendingTimelineDelete(entry)}><Trash2 className="size-4"/></Button></div>)}</div><p className="meta">{t("选择要编辑的 TimeLine；名称会随云同步保存。至少保留一个 TimeLine。")}</p></fieldset>
+            <div className="setting-row"><strong>{t("偏好设置")}</strong><Button variant="outline" onClick={()=>setConfirmPreferenceReset(true)}>{t("恢复所有偏好…")}</Button></div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-sm"><strong>{t("关于 SquiTLe")}</strong><a href="https://github.com/Tz-Hu/SquiTLe" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-[var(--primary)] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4" aria-label={t("GitHub 仓库（在新标签页打开）")}>{t("GitHub 仓库")}<ExternalLink className="size-3.5" aria-hidden="true"/></a></div>
           </>}
           {settingsCategory==="timeline"&&<>
-            <h3>{timelineTitle}</h3>
-            <fieldset className="settings-section"><legend>{t("TimeLine 管理")}</legend><div className="timeline-manager-list">{timelines.map(entry=><div key={entry.documentId} className="timeline-manager-row" data-active={entry.documentId===activeTimelineId||undefined}><Button type="button" size="sm" variant={entry.documentId===activeTimelineId?"secondary":"outline"} onClick={()=>void switchTimeline(entry.documentId)} disabled={entry.documentId===activeTimelineId}>{t(entry.documentId===activeTimelineId?"当前":"打开")}</Button><Input data-enter-action="local" maxLength={80} value={timelineDrafts[entry.documentId]??entry.title} onChange={event=>setTimelineDrafts(current=>({...current,[entry.documentId]:event.target.value}))} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void commitTimelineRename(entry);}}} aria-label={t("TimeLine 名称")}/><Button type="button" size="icon" variant="ghost" aria-label={t("保存名称")} onClick={()=>void commitTimelineRename(entry)}><Check className="size-4"/></Button><Button type="button" size="icon" variant="ghost" className="text-[var(--destructive)]" aria-label={t("删除 TimeLine：{0}",entry.title)} disabled={timelines.length<=1} onClick={()=>setPendingTimelineDelete(entry)}><Trash2 className="size-4"/></Button></div>)}</div><p className="meta">{t("选择要编辑的 TimeLine；名称会随云同步保存。至少保留一个 TimeLine。")}</p></fieldset>
             <div className="setting-row"><div><strong>{t("每周起始日")}</strong></div><Tabs value={String(weekStart)} onValueChange={value=>setWeekStart(Number(value) as 0|1)}><TabsList><TabsTrigger value="1">{t("周一")}</TabsTrigger><TabsTrigger value="0">{t("周日")}</TabsTrigger></TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("当前时间标记")}</strong><p>{t("每小时更新；条状覆盖当前整点起的 2 小时。")}</p></div><Tabs value={todayMarkerStyle} onValueChange={value=>setTodayMarkerStyle(restoreTodayMarkerStyle(value))}><TabsList><TabsTrigger value="line">{t("线状")}</TabsTrigger><TabsTrigger value="band">{t("条状")}</TabsTrigger></TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("日期显示密度")}</strong><p>{t("调整每天在时间轴上的宽度。")}</p></div><PresetTabs value={dayWidth} onChange={value=>setDayWidth(Number(value))} options={[[t("紧凑"),36],[t("标准"),54],[t("宽松"),68],[t("宽敞"),80]]}/></div>
             <div className="setting-row"><div><strong>{t("事项行高")}</strong></div><PresetTabs value={timelineRowHeight} onChange={value=>setTimelineRowHeight(Number(value))} options={[[t("紧凑"),48],[t("标准"),64],[t("宽松"),76],[t("宽敞"),88]]}/></div>
-            <div className="setting-row"><div><strong>{t("插入新行等待时间")}</strong><p>{t("事项停在两行之间后，提示和完整行依次展开。")}</p></div><PresetTabs value={insertionDelay} onChange={value=>setInsertionDelay(Number(value))} options={[[t("快"),150],[t("中"),300],[t("慢"),600]]}/></div>
             <div className="setting-row"><div><strong>{t("时间结构")}</strong></div><div className="grid gap-2"><label className="flex items-center gap-2"><Checkbox checked={appearance.weekends} onCheckedChange={value=>setAppearance(current=>({...current,weekends:value===true}))}/>{t("周末列底色")}</label><label className="flex items-center gap-2"><Checkbox checked={appearance.weekBoundaries} onCheckedChange={value=>setAppearance(current=>({...current,weekBoundaries:value===true}))}/>{t("加重每周起始日分隔线")}</label></div></div>
           </>}
           {settingsCategory==="tasks"&&<>
-            <h3>{t("事项")}</h3>
             <div className="setting-row"><div><strong>{t("新事项默认工作类型")}</strong></div><Select value={defaultTaskType} onValueChange={value=>setDefaultTaskType(value as TaskType)}><SelectTrigger className="w-40"><SelectValue/></SelectTrigger><SelectContent>{workTypes.map(type=><SelectItem key={type} value={type}>{t(type)}</SelectItem>)}</SelectContent></Select></div>
-            <fieldset className="settings-section"><legend>{t("工作类型")}</legend><div className="work-type-list">{Object.entries(colors).map(([type,color])=><div key={type} className="work-type-item"><input className="work-type-name" maxLength={24} value={workTypeDrafts[type]??displayWorkType(type)} aria-label={t("编辑工作类型名称：{0}",t(type))} onChange={event=>setWorkTypeDrafts(current=>({...current,[type]:event.target.value}))} onBlur={()=>{const draft=workTypeDrafts[type];if(draft!==undefined)commitWorkTypeRename(type,draft);}} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();event.currentTarget.blur();}else if(event.key==="Escape"){event.preventDefault();setWorkTypeDrafts(current=>{const next={...current};delete next[type];return next;});event.currentTarget.blur();}}}/><label className="work-type-color"><span className="sr-only">{t("{0}分类色",t(type))}</span><input type="color" value={color} aria-label={t("{0}分类色",t(type))} onChange={event=>setColors(current=>({...current,[type]:event.target.value}))}/><span aria-hidden="true">{color.toUpperCase()}</span></label><button type="button" disabled={workTypes.length<=1} aria-label={t("删除工作类型：{0}",t(type))} onClick={()=>setPendingWorkTypeDelete(type)}><X size={14}/></button></div>)}</div><div className="custom-type-editor"><Input maxLength={24} value={customTypeName} onChange={event=>setCustomTypeName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();addWorkType();}}} placeholder={t("工作类型名称")}/><input type="color" value={customTypeColor} aria-label={t("自定义工作类型颜色")} onChange={event=>setCustomTypeColor(event.target.value)}/><Button type="button" variant="outline" onClick={()=>addWorkType()}>{t("添加")}</Button></div></fieldset>
             <div className="setting-row"><div><strong>{t("新事项默认长度（天）")}</strong></div><Input className="w-28" type="number" min={1} max={365} value={defaultDays} onChange={event=>setDefaultDays(Math.max(1,Math.min(365,Number(event.target.value)||1)))}/></div>
             <div className="setting-row"><div><strong>{t("允许同轨事项时间重叠")}</strong><p>{t("统一控制新建、编辑日期、拖动、缩放和从 TodoList 放入时间线。")}</p></div><Switch checked={allowTaskOverlap} onCheckedChange={setAllowTaskOverlap} aria-label={t("允许同轨事项时间重叠")}/></div>
-            <div className="setting-row"><div><strong>{t("悬停扩张速度")}</strong></div><Tabs value={hoverSpeed} onValueChange={value=>setHoverSpeed(value as typeof hoverSpeed)}><TabsList><TabsTrigger value="fast">{t("快")}</TabsTrigger><TabsTrigger value="medium">{t("中")}</TabsTrigger><TabsTrigger value="slow">{t("慢")}</TabsTrigger></TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("事项悬停操作提示")}</strong><p>{t("悬停事项时显示可执行操作。")}</p></div><Switch checked={taskHoverHints} onCheckedChange={setTaskHoverHints} aria-label={t("事项悬停操作提示")}/></div>
             <div className="setting-row"><div><strong>{t("已完成事项显示")}</strong></div><Tabs value={completedMode} onValueChange={value=>setCompletedMode(value as typeof completedMode)}><TabsList><TabsTrigger value="fade">{t("淡化")}</TabsTrigger><TabsTrigger value="normal">{t("正常显示")}</TabsTrigger><TabsTrigger value="hide">{t("隐藏")}</TabsTrigger></TabsList></Tabs></div>
+            <details className="settings-disclosure"><summary>{t("管理工作类型（{0}）",workTypes.length)}</summary><div className="settings-disclosure-body">
+<div className="work-type-list">{Object.entries(colors).map(([type,color])=><div key={type} className="work-type-item"><input className="work-type-name" maxLength={24} value={workTypeDrafts[type]??displayWorkType(type)} aria-label={t("编辑工作类型名称：{0}",t(type))} onChange={event=>setWorkTypeDrafts(current=>({...current,[type]:event.target.value}))} onBlur={()=>{const draft=workTypeDrafts[type];if(draft!==undefined)commitWorkTypeRename(type,draft);}} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();event.currentTarget.blur();}else if(event.key==="Escape"){event.preventDefault();setWorkTypeDrafts(current=>{const next={...current};delete next[type];return next;});event.currentTarget.blur();}}}/><label className="work-type-color"><input type="color" value={color} aria-label={t("{0}分类色",t(type))} onChange={event=>setColors(current=>({...current,[type]:event.target.value}))}/><span aria-hidden="true">{color.toUpperCase()}</span></label><button type="button" disabled={workTypes.length<=1} aria-label={t("删除工作类型：{0}",t(type))} onClick={()=>setPendingWorkTypeDelete(type)}><X size={14}/></button></div>)}</div><div className="custom-type-editor"><Input maxLength={24} value={customTypeName} onChange={event=>setCustomTypeName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();addWorkType();}}} placeholder={t("工作类型名称")}/><input type="color" value={customTypeColor} aria-label={t("自定义工作类型颜色")} onChange={event=>setCustomTypeColor(event.target.value)}/><Button type="button" variant="outline" onClick={()=>addWorkType()}>{t("添加")}</Button></div>
+            </div></details>
+            <details className="settings-disclosure"><summary>{t("事项条样式")}</summary><div className="settings-disclosure-body">
             {Object.entries(appearanceFields).filter(([key])=>["barHeight","barRadius","barFill","completedOpacity"].includes(key)).map(([key,field])=>{const name=key as keyof typeof appearancePresetValues;return <div key={key} className="setting-row"><div><strong>{t(field.label)}</strong></div><PresetTabs value={appearance[name]} onChange={value=>setAppearance(current=>({...current,[name]:Number(value)}))} options={appearancePresetLabels[name].map(([label,value])=>[t(label),value])}/></div>;})}
+            </div></details>
           </>}
           {settingsCategory==="links"&&<>
-            <h3>{t("连线与操作")}</h3>
             <div className="setting-row"><div><strong>{t("自动选择连接边缘")}</strong><p>{t("按事项相对位置选择更自然的连接边缘。")}</p></div><Checkbox checked={autoConnectionSides} onCheckedChange={value=>setAutoConnectionSides(value===true)}/></div>
             <div className="setting-row"><div><strong>{t("连接点与事项边缘距离（像素）")}</strong><p>{t("控制上下日期连接点与悬停展开后事项边缘的距离。")}</p></div><PresetTabs value={handleGap} onChange={value=>setHandleGap(Number(value))} options={[[t("近"),2],[t("标准"),4],[t("远"),8],[t("最远"),12]]}/></div>
             <div className="setting-row"><div><strong>{t("连接点大小（像素）")}</strong></div><PresetTabs value={handleWidth} onChange={value=>setHandleWidth(Number(value))} options={[[t("小"),4],[t("标准"),6],[t("大"),8],[t("特大"),10]]}/></div>
@@ -2342,27 +2356,30 @@ function TimelineWorkspace() {
             <div className="setting-row"><div><strong>{t("箭头形状")}</strong></div><Tabs value={arrowShape} onValueChange={value=>setArrowShape(restoreArrowShape(value))}><TabsList>{([['standard','标准三角'],['wide-triangle','宽扁实心'],['wide-chevron','宽扁折线']] as const).map(([value,label])=>{const size=arrowDimensions(value,9);return <TabsTrigger key={value} value={value}><svg width="24" height="18" viewBox="0 0 24 18" aria-hidden="true"><path d={arrowPath(12,14,-1,size.width,size.height,value)} fill={value==="wide-chevron"?"none":"currentColor"} stroke={value==="wide-chevron"?"currentColor":undefined} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>{t(label)}</TabsTrigger>;})}</TabsList></Tabs></div>
           </>}
           {settingsCategory==="inbox"&&<>
-            <h3>{inboxTitle}</h3>
             <div className="setting-row"><div><strong>{t("默认条目格式")}</strong></div><div className="flex gap-2">{inboxKinds.map(kind=><Button key={kind} variant={inboxKind===kind?"default":"outline"} aria-pressed={inboxKind===kind} onClick={()=>setInboxKind(kind)}>{t(kind==="checklist"?"勾选":kind==="numbered"?"编号":"圆点")}</Button>)}</div></div>
             <div className="setting-row"><div><strong>{t("已完成条目")}</strong><p>{t("已完成条目始终移动到底部。")}</p></div><Tabs value={inboxCompleted} onValueChange={value=>setInboxCompleted(value as typeof inboxCompleted)}><TabsList><TabsTrigger value="show">{t("显示保留")}</TabsTrigger><TabsTrigger value="hide">{t("隐藏")}</TabsTrigger></TabsList></Tabs></div>
           </>}
           {settingsCategory==="appearance"&&<>
-            <h3>{t("外观与颜色")}</h3>
             <div className="setting-row"><div><strong>{t("主题")}</strong></div><Tabs value={theme} onValueChange={value=>setTheme(value as typeof theme)}><TabsList><TabsTrigger value="light">{t("白天")}</TabsTrigger><TabsTrigger value="dark">{t("晚上")}</TabsTrigger><TabsTrigger value="system">{t("跟随系统")}</TabsTrigger></TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("折叠项目摘要颜色")}</strong><p>{t("用于项目折叠后右侧的摘要事项条。")}</p></div><label className="flex items-center gap-2"><span className="meta font-mono">{collapsedProjectColor.toUpperCase()}</span><input type="color" value={collapsedProjectColor} aria-label={t("折叠项目摘要颜色")} onChange={event=>setCollapsedProjectColor(event.target.value)}/></label></div>
-            <div className="setting-row"><div><strong>{t("折叠事项不透明度")}</strong><p>{t("控制项目折叠后右侧摘要事项条的透明程度。")}</p></div><PresetTabs value={appearance.collapsedOpacity} onChange={value=>setAppearance(current=>({...current,collapsedOpacity:Number(value)}))} options={appearancePresetLabels.collapsedOpacity.map(([label,value])=>[t(label),value])}/></div>
             <fieldset className="settings-section"><legend>{resolvedTheme==="light"?t("白天颜色预设"):t("晚上颜色预设")}</legend><div className="preset-grid">{[...builtInColorPresets,...customColorPresets].filter(preset=>preset.mode===resolvedTheme).map(preset=><div key={preset.id} className="color-preset-card"><button onClick={()=>applyColorPreset(preset)}><span>{preset.builtin?t(preset.name):preset.name}</span><span className="preset-swatches" aria-hidden="true"><i style={{background:preset.primary}}/><i style={{background:preset.table.canvas}}/><i style={{background:preset.table.project}}/>{Object.values(preset.categories).map((color,index)=><i key={index} style={{background:color}}/>)}</span></button>{!preset.builtin&&<button className="preset-delete" aria-label={t("删除颜色预设：{0}",preset.name)} onClick={()=>setCustomColorPresets(current=>current.filter(item=>item.id!==preset.id))}><X size={14}/></button>}</div>)}</div>
               <div className="flex items-center gap-2"><Input value={presetName} maxLength={40} onChange={event=>setPresetName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();saveColorPreset();}}} placeholder={t("预设名称（可选）")}/><Button variant="outline" onClick={saveColorPreset}>{t("保存当前配色")}</Button></div><p className="meta">{t("留空时自动命名为“自定义#编号”；同名预设会更新。")}</p>
             </fieldset>
+            <details className="settings-disclosure"><summary>{t("自定义配色")}</summary><div className="settings-disclosure-body">
+            <div className="setting-row"><div><strong>{t("折叠项目摘要颜色")}</strong><p>{t("用于项目折叠后右侧的摘要事项条。")}</p></div><label className="flex items-center gap-2"><span className="meta font-mono">{collapsedProjectColor.toUpperCase()}</span><input type="color" value={collapsedProjectColor} aria-label={t("折叠项目摘要颜色")} onChange={event=>setCollapsedProjectColor(event.target.value)}/></label></div>
+            <div className="setting-row"><div><strong>{t("折叠事项不透明度")}</strong><p>{t("控制项目折叠后右侧摘要事项条的透明程度。")}</p></div><PresetTabs value={appearance.collapsedOpacity} onChange={value=>setAppearance(current=>({...current,collapsedOpacity:Number(value)}))} options={appearancePresetLabels.collapsedOpacity.map(([label,value])=>[t(label),value])}/></div>
             <fieldset className="settings-section"><legend>{t("新建项目颜色")}</legend><label className="flex items-center justify-between gap-3"><span>{t("文字颜色")}</span><span className="flex items-center gap-2"><span className="meta font-mono">{primaryColor.toUpperCase()}</span><input type="color" value={primaryColor} aria-label={t("新建项目颜色")} onChange={event=>setPrimaryColor(event.target.value)}/></span></label></fieldset>
-            <fieldset className="settings-section"><legend>{t("分类颜色")}</legend>{Object.entries(colors).map(([name,color])=><label key={name} className="flex items-center justify-between"><span>{t(name)}</span><input type="color" value={color} aria-label={t("{0}分类色",t(name))} onChange={event=>setColors(current=>({...current,[name]:event.target.value}))}/></label>)}</fieldset>
             <fieldset className="settings-section"><legend>{t("表格颜色")}</legend><p className="meta">{t("当前调整")}{resolvedTheme==="light"?t("白天"):t("晚上")}{t("配色，实时预览并自动保存。两种模式分别记忆。")}</p>{(Object.entries(tableColorLabels) as [keyof TableColors,string][]).map(([key,label])=><label key={key} className="flex items-center justify-between gap-3"><span>{t(label)}</span><span className="flex items-center gap-2"><span className="meta font-mono">{tablePalettes[resolvedTheme][key].toUpperCase()}</span><input type="color" value={tablePalettes[resolvedTheme][key]} aria-label={t("{0}颜色",t(label))} onChange={event=>{const color=event.target.value;setTablePalettes(current=>({...current,[resolvedTheme]:{...current[resolvedTheme],[key]:color}}));}}/></span></label>)}</fieldset>
+            </div></details>
           </>}
         </div>
     </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-sm"><strong>{t("关于 SquiTLe")}</strong><a href="https://github.com/Tz-Hu/SquiTLe" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-[var(--primary)] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4" aria-label={t("GitHub 仓库（在新标签页打开）")}>{t("GitHub 仓库")}<ExternalLink className="size-3.5" aria-hidden="true"/></a></div>
-      <DialogFooter>{settingsCategory!=="sync"&&<><Button variant="ghost" onClick={saveCategoryDefault}>{t("将当前选项设为默认")}</Button><Button variant="ghost" onClick={()=>resetSettings()}>{t("恢复当前分类")}</Button></>}<Button variant="outline" onClick={resetAllSettings}>{t("恢复全部设置")}</Button><Button variant="secondary" onClick={finishSettings}>{t("完成")}</Button></DialogFooter>
+      <DialogFooter><Button variant="secondary" onClick={finishSettings}>{t("完成")}</Button></DialogFooter>
     </DialogContent></Dialog>
+    <AlertDialog open={confirmPreferenceReset} onOpenChange={setConfirmPreferenceReset}>
+      <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("恢复所有偏好？")}</AlertDialogTitle>
+        <AlertDialogDescription>{t("各页将使用你保存的个人默认值，其余选项使用内置默认值。排期、工作类型列表和同步连接都会保留。")}</AlertDialogDescription>
+      </AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction onClick={resetAllSettings}>{t("恢复偏好")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
+    </AlertDialog>
     <AlertDialog open={!!webDavImport} onOpenChange={open=>{if(!open)setWebDavImport(null);}}>
       <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("打开另一条 TimeLine？")}</AlertDialogTitle>
         <AlertDialogDescription>{t("这个 WebDAV 文件属于“{0}”。打开后将在该 TimeLine 中继续同步，当前排期会保留。",webDavImport?.snapshot.document.title || t("我的 TimeLine"))}</AlertDialogDescription>
