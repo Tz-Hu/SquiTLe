@@ -36,17 +36,18 @@ import type { ReferenceType } from "@floating-ui/react-dom";
 import { ExpandingTaskLabel } from "@/features/timeline/expanding-task-label";
 import {builtInColorPresets,nextCustomPresetName,restoreCustomColorPresets,type ColorPreset} from "@/lib/presentation/color-presets";
 
+import packageInfo from "@/package.json";
 import { AnnouncementsPopover } from "./announcements-popover";
 import {RepeatFields} from "./repeat-fields";
 import {frequencyLabels, occurrencesInRange, changeOccurrence, dayDifference, calendarShift, type Occurrence, type OccurrenceScope} from "@/lib/domain/recurrence";
 import {DailyAgenda} from "@/features/inbox/daily-agenda";
 import {InboxPanel} from "@/features/inbox/inbox-panel";
-import {clampInboxGlass,DEFAULT_INBOX_GLASS,restoreInbox,inboxKinds,type InboxGlassLevel,type InboxItem,type InboxKind,type InboxSort} from "@/lib/domain/inbox";
+import {clampInboxGlass,DEFAULT_INBOX_GLASS,inboxGlassStyle,restoreInbox,inboxKinds,type InboxGlassLevel,type InboxItem,type InboxKind,type InboxSort} from "@/lib/domain/inbox";
 import {projectTasksToTodo,reconcileTodoList} from "@/lib/domain/todo-projection";
 import {Tooltip,TooltipProvider,TooltipTrigger,TooltipContent} from "@/components/ui/tooltip";
 import {advanceScheduleDocument,backupFilename, createBackup, CURRENT_DATA_VERSION, loadScheduleDocument, parseBackup, type PersistedState,type ScheduleDocument} from "@/lib/persistence/persistence";
 import {extractMemoLinks} from "@/lib/domain/memo-links";
-import {migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_NAV_MAX,SETTINGS_NAV_MIN} from "@/lib/presentation/settings-layout";
+import {migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_WIDTH_DEFAULT,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX,SETTINGS_NAV_DEFAULT,SETTINGS_NAV_MAX,SETTINGS_NAV_MIN} from "@/lib/presentation/settings-layout";
 import {clampTaskColumnWidth,collapsedSummaryBounds,COLLAPSED_PROJECT_HEIGHT,PROJECT_COLUMN_WIDTH,TASK_COLUMN_DEFAULT,TASK_COLUMN_MAX,TASK_COLUMN_MIN} from "@/lib/presentation/timeline-layout";
 import {restoreWorkTypeColors,replaceWorkType,deleteWorkType,renameWorkType,renameWorkTypeColorMap} from "@/lib/domain/work-types";
 import {reconcileTracks,taskTypeForTrack,tracksFromTasks,type TaskTrack} from "@/lib/domain/tracks";
@@ -103,7 +104,7 @@ type PersonalDefaults=Partial<{
   tasks:{defaultDays:number;defaultTaskType:TaskType;allowTaskOverlap:boolean;completedMode:"fade"|"normal"|"hide";barHeight:number;barRadius:number;barFill:number;completedOpacity:number};
   links:{handleGap:number;handleWidth:number;autoConnectionSides:boolean;lineOpacity:number;edgeLevel:EdgeLevel;arrowLevel:ArrowLevel;arrowShape:ArrowShape};
   inbox:{inboxKind:InboxKind;inboxCompleted:"show"|"hide";inboxGlass?:InboxGlassLevel};
-  appearance:{theme:"light"|"dark"|"system";primaryColor:string;collapsedProjectColor:string;collapsedOpacity:number;colors:Record<string,string>;tablePalettes:TablePalettes};
+  appearance:{theme:"light"|"dark"|"system";inboxGlass?:InboxGlassLevel;primaryColor:string;collapsedProjectColor:string;collapsedOpacity:number;colors:Record<string,string>;tablePalettes:TablePalettes};
 }>;
 const nearestPreset=(value:number,options:readonly number[])=>options.reduce((nearest,option)=>Math.abs(option-value)<Math.abs(nearest-value)?option:nearest,options[0]);
 const appearancePresetLabels:Record<keyof typeof appearancePresetValues,Array<[string,number]>>={
@@ -210,8 +211,8 @@ function TimelineWorkspace() {
   const settingsPanelRef=useRef<HTMLDivElement>(null);
   const settingsLayoutRef=useRef<HTMLDivElement>(null);
   const [panelTop,setPanelTop]=useState(88);
-  const [settingsWidth,setSettingsWidth]=useState(()=>{if(typeof window==="undefined")return 760;return storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),620,1040)??760;});
-  const [settingsNavWidth,setSettingsNavWidth]=useState(()=>{if(typeof window==="undefined")return 180;return storedSettingsWidth(localStorage.getItem(SETTINGS_NAV_WIDTH_KEY),SETTINGS_NAV_MIN,SETTINGS_NAV_MAX)??180;});
+  const [settingsWidth,setSettingsWidth]=useState(()=>{if(typeof window==="undefined")return SETTINGS_WIDTH_DEFAULT;return storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX)??SETTINGS_WIDTH_DEFAULT;});
+  const [settingsNavWidth,setSettingsNavWidth]=useState(()=>{if(typeof window==="undefined")return SETTINGS_NAV_DEFAULT;return storedSettingsWidth(localStorage.getItem(SETTINGS_NAV_WIDTH_KEY),SETTINGS_NAV_MIN,SETTINGS_NAV_MAX)??SETTINGS_NAV_DEFAULT;});
   const settingsNavWidthRef=useRef(settingsNavWidth);
   const settingsNavDrag=useRef<{pointerId:number}|null>(null);
   const settingsWidthRef=useRef(settingsWidth);
@@ -274,7 +275,7 @@ function TimelineWorkspace() {
   const panelMode=editorMode!=="dialog"&&wideScreen;
   const taskPanelMode=editorMode==="panel"&&wideScreen;
   const adjacentAnchor=editorMode==="adjacent" ? editorAnchor : null;
-  const rememberSettingsWidth=useCallback((width:number)=>{const next=Math.max(620,Math.min(1040,Math.round(width)));settingsWidthRef.current=next;setSettingsWidth(next);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}return next;},[]);
+  const rememberSettingsWidth=useCallback((width:number)=>{const next=Math.max(SETTINGS_WIDTH_MIN,Math.min(SETTINGS_WIDTH_MAX,Math.round(width)));settingsWidthRef.current=next;setSettingsWidth(next);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}return next;},[]);
   const captureSettingsWidth=useCallback(()=>{const element=settingsPanelRef.current;if(wideScreen&&element)rememberSettingsWidth(element.getBoundingClientRect().width);},[wideScreen,rememberSettingsWidth]);
   const rememberSettingsNavWidth=useCallback((width:number,layoutWidth:number)=>{const next=clampSettingsNavWidth(width,layoutWidth);settingsNavWidthRef.current=next;setSettingsNavWidth(next);try{localStorage.setItem(SETTINGS_NAV_WIDTH_KEY,String(next));}catch{}return next;},[]);
   const resizeSettingsNav=useCallback((clientX:number)=>{const layout=settingsLayoutRef.current;if(!layout)return;const rect=layout.getBoundingClientRect();rememberSettingsNavWidth(clientX-rect.left,rect.width);},[rememberSettingsNavWidth]);
@@ -345,6 +346,19 @@ function TimelineWorkspace() {
     const apply=()=>{const dark=theme==="dark"||(theme==="system"&&media.matches);const mode=dark?"dark":"light";const root=document.documentElement;root.dataset.theme=mode;root.classList.toggle("dark",dark);setResolvedTheme(mode);for(const [key,color] of Object.entries(tablePalettes[mode])){root.style.setProperty(`--table-${key}`,color);root.style.setProperty(`--table-${key}-text`,tableTextColor(color));}};
     apply();media.addEventListener("change",apply);return()=>media.removeEventListener("change",apply);
   },[theme,tablePalettes]);
+  useEffect(()=>{
+    const root=document.documentElement;
+    const style=inboxGlassStyle(inboxGlass);
+    root.dataset.glass=style.enabled?"on":"off";
+    root.style.setProperty("--inbox-glass-alpha-light",`${style.alphaLight}%`);
+    root.style.setProperty("--inbox-glass-alpha-dark",`${style.alphaDark}%`);
+    root.style.setProperty("--inbox-glass-blur",`${style.blurPx}px`);
+    root.style.setProperty("--inbox-glass-saturate",String(style.saturate));
+    root.style.setProperty("--surface-glass-alpha-light",`${style.surfaceAlphaLight}%`);
+    root.style.setProperty("--surface-glass-alpha-dark",`${style.surfaceAlphaDark}%`);
+    root.style.setProperty("--surface-glass-blur",`${style.surfaceBlurPx}px`);
+    root.style.setProperty("--surface-glass-saturate",String(style.surfaceSaturate));
+  },[inboxGlass]);
   const [handleWidth,setHandleWidth]=useState(6);
   const [edgeLevel,setEdgeLevel]=useState<EdgeLevel>("regular");
   const [arrowShape,setArrowShape]=useState<ArrowShape>("standard");
@@ -432,7 +446,7 @@ function TimelineWorkspace() {
   useEffect(()=>{
     const element=settingsPanelRef.current;
     if(!element||!wideScreen||!settingsOpen)return;
-    const observer=new ResizeObserver(()=>{const width=Math.round(element.getBoundingClientRect().width),next=Math.max(620,Math.min(1040,width));if(Math.abs(settingsWidthRef.current-next)<=1)return;settingsWidthRef.current=next;setSettingsWidth(next);setSettingsResizing(true);if(settingsResizeTimer.current)clearTimeout(settingsResizeTimer.current);settingsResizeTimer.current=setTimeout(()=>setSettingsResizing(false),120);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}});
+    const observer=new ResizeObserver(()=>{const width=Math.round(element.getBoundingClientRect().width),next=Math.max(SETTINGS_WIDTH_MIN,Math.min(SETTINGS_WIDTH_MAX,width));if(Math.abs(settingsWidthRef.current-next)<=1)return;settingsWidthRef.current=next;setSettingsWidth(next);setSettingsResizing(true);if(settingsResizeTimer.current)clearTimeout(settingsResizeTimer.current);settingsResizeTimer.current=setTimeout(()=>setSettingsResizing(false),120);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}});
     observer.observe(element);return()=>{observer.disconnect();if(settingsResizeTimer.current)clearTimeout(settingsResizeTimer.current);settingsResizeTimer.current=null;setSettingsResizing(false);};
   },[wideScreen,settingsOpen]);
   useEffect(()=>{const layout=settingsLayoutRef.current;if(!layout||!settingsOpen||!wideScreen)return;const observer=new ResizeObserver(()=>{const next=clampSettingsNavWidth(settingsNavWidthRef.current,layout.getBoundingClientRect().width);if(next!==settingsNavWidthRef.current)rememberSettingsNavWidth(next,layout.getBoundingClientRect().width);});observer.observe(layout);return()=>observer.disconnect();},[settingsOpen,wideScreen,rememberSettingsNavWidth]);
@@ -477,7 +491,7 @@ function TimelineWorkspace() {
         if(Number.isFinite(state.insertionDelay))setInsertionDelay(nearestPreset(state.insertionDelay,[150,300,600]));
         if(state.inboxCompleted==="show"||state.inboxCompleted==="hide")setInboxCompleted(state.inboxCompleted);
         if(state.inboxGlass!==undefined)setInboxGlass(clampInboxGlass(state.inboxGlass));
-        {const width=storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),620,1040)??storedSettingsWidth(state.settingsWidth,620,1040);if(width!==undefined)rememberSettingsWidth(width);}
+        {const width=storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX)??storedSettingsWidth(state.settingsWidth,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX);if(width!==undefined)rememberSettingsWidth(width);}
         const savedSize=state.inboxSize as {width?:number;height?:number}|undefined;
         if(Number.isFinite(savedSize?.width)&&Number.isFinite(savedSize?.height))setInboxSize({width:Math.max(260,Math.min(720,savedSize!.width!)),height:Math.max(160,Math.min(720,savedSize!.height!))});
         setHistory(historyOf(restored));
@@ -1851,12 +1865,20 @@ function TimelineWorkspace() {
     const pixelsPerDay = cellWidth / stepDays;
     const left = dayDifference(agendaDates[0],task.start) * pixelsPerDay;
     const width = taskBarWidth(dayDifference(task.start,task.end)+1,pixelsPerDay);
+    const compact = width <= 80;
+    const expanding = hoveredTask===key && editing?.id!==series.id && !drag && !resize && !linkPreview;
+    const label = t(task.title);
     return <button type="button" key={key} aria-pressed={selectedTask===key} data-task-motion={key} data-occurrence={scheduled}
-      data-located={locatedTask===key||undefined} aria-label={t("{0}，{1}，{2}",task.title,t(frequencyLabels[series.recurrence!.frequency]),task.start)}
-      title={task.title+" · "+task.start+" · "+t(frequencyLabels[series.recurrence!.frequency])} className="task-body absolute cursor-pointer truncate px-1 text-left"
-      style={{left,width,top:barTop,height:appearance.barHeight,zIndex:20,"--task-color":colors[task.type]||fallbackColor,
+      data-located={locatedTask===key||undefined} aria-label={t("{0}，{1}，{2}",label,t(frequencyLabels[series.recurrence!.frequency]),task.start)}
+      title={label+" · "+task.start+" · "+t(frequencyLabels[series.recurrence!.frequency])}
+      onMouseEnter={()=>setHoveredTask(key)} onMouseLeave={()=>setHoveredTask(null)}
+      className={`task-body absolute flex cursor-pointer select-none items-center text-left ${compact?"px-[3px]":"px-2"}`}
+      style={{left,width,top:barTop,height:appearance.barHeight,zIndex:expanding?40:20,"--task-color":colors[task.type]||fallbackColor,
         opacity:task.status==="已完成"&&completedMode==="fade"?appearance.completedOpacity/100:1} as React.CSSProperties}
-      {...taskBarInteractions(task, scheduled)}>↻ {t(task.title)}</button>;
+      {...taskBarInteractions(task, scheduled)}>
+        <ExpandingTaskLabel compact={compact} title={compact?label:`↻ ${label}`} expandedTitle={`↻ ${label}`} width={width} height={appearance.barHeight} active={expanding} completed={task.status==="已完成"}/>
+        {compact && <span aria-hidden="true" className="task-repeat-corner" style={{opacity:expanding?0:undefined}}>↻</span>}
+      </button>;
   };
   const renderTask=(task:Task)=>{
     const g=displayGeometry(task);
@@ -2094,11 +2116,11 @@ function TimelineWorkspace() {
     if(category==="timeline"){const d=personalDefaults.timeline;setTodayMarkerStyle(restoreTodayMarkerStyle(d?.todayMarkerStyle));setWeekStart(d?.weekStart??1);setDayWidth(nearestPreset(d?.dayWidth??54,[36,54,68,80]));setTimelineRowHeight(nearestPreset(d?.timelineRowHeight??64,[48,64,76,88]));setAppearance(current=>({...current,weekends:d?.weekends??true,weekBoundaries:d?.weekBoundaries??true}));}
     if(category==="tasks"){const d=personalDefaults.tasks;setDefaultDays(d?.defaultDays??4);setDefaultTaskType(d?.defaultTaskType&&colors[d.defaultTaskType]?d.defaultTaskType:fallbackType);setAllowTaskOverlap(d?.allowTaskOverlap??false);setCompletedMode(d?.completedMode??"fade");setAppearance(current=>({...current,barHeight:snapAppearanceValue("barHeight",d?.barHeight??24),barRadius:snapAppearanceValue("barRadius",d?.barRadius??4),barFill:snapAppearanceValue("barFill",d?.barFill??16),completedOpacity:snapAppearanceValue("completedOpacity",d?.completedOpacity??55)}));}
     if(category==="links"){const d=personalDefaults.links;setHandleGap(nearestPreset(d?.handleGap??4,[2,4,8,12]));setHandleWidth(nearestPreset(d?.handleWidth??6,[4,6,8,10]));setAutoConnectionSides(d?.autoConnectionSides??true);setEdgeLevel(d?.edgeLevel??"regular");setArrowLevel(d?.arrowLevel??"regular");setArrowShape(restoreArrowShape(d?.arrowShape));setAppearance(current=>({...current,lineOpacity:snapAppearanceValue("lineOpacity",d?.lineOpacity??22)}));}
-    if(category==="inbox"){const d=personalDefaults.inbox;setInboxKind(d?.inboxKind??"checklist");setInboxCompleted(d?.inboxCompleted??"show");setInboxGlass(clampInboxGlass(d?.inboxGlass,DEFAULT_INBOX_GLASS));}
-    if(category==="appearance"){const d=personalDefaults.appearance;setTheme(d?.theme??"system");setPrimaryColor(d?.primaryColor??"#4C7EF3");setCollapsedProjectColor(d?.collapsedProjectColor??categoryDefaults.整理);setAppearance(current=>({...current,collapsedOpacity:snapAppearanceValue("collapsedOpacity",d?.collapsedOpacity??60)}));setColors(current=>restoreWorkTypeColors(current,d?.colors?restoreCategories(d.colors):categoryDefaults));setTablePalettes(d?.tablePalettes?migrateTablePalettes(d.tablePalettes,2):defaultTablePalettes);}
+    if(category==="inbox"){const d=personalDefaults.inbox;setInboxKind(d?.inboxKind??"checklist");setInboxCompleted(d?.inboxCompleted??"show");}
+    if(category==="appearance"){const d=personalDefaults.appearance;setTheme(d?.theme??"system");setInboxGlass(clampInboxGlass(d?.inboxGlass??personalDefaults.inbox?.inboxGlass,DEFAULT_INBOX_GLASS));setPrimaryColor(d?.primaryColor??"#4C7EF3");setCollapsedProjectColor(d?.collapsedProjectColor??categoryDefaults.整理);setAppearance(current=>({...current,collapsedOpacity:snapAppearanceValue("collapsedOpacity",d?.collapsedOpacity??60)}));setColors(current=>restoreWorkTypeColors(current,d?.colors?restoreCategories(d.colors):categoryDefaults));setTablePalettes(d?.tablePalettes?migrateTablePalettes(d.tablePalettes,2):defaultTablePalettes);}
   };
   const saveCategoryDefault=()=>{
-    const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted,inboxGlass}:{theme,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
+    const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted}:{theme,inboxGlass,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
     setPersonalDefaults(current=>({...current,[settingsCategory]:value} as PersonalDefaults));setNotice("当前选项已设为个人默认。");
   };
   const applyColorPreset=(preset:ColorPreset)=>{setPrimaryColor(preset.primary);setColors(current=>{const palette=Object.values(preset.categories);return Object.fromEntries(Object.keys(current).map((name,index)=>[name,preset.categories[name]??palette[index%palette.length]??fallbackColor]));});setTablePalettes(current=>({...current,[preset.mode]:{...preset.table}}));if(theme!==preset.mode)setTheme(preset.mode);};
@@ -2148,11 +2170,16 @@ function TimelineWorkspace() {
       <div className="toolbar-brand">
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="squitle-menu" aria-label={t("展开菜单")} title="Squitle"><img src="/brand/squitle-pixel.png" alt="" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" onCloseAutoFocus={event=>finishMenuClose(event,"main-settings")}>
           <DropdownMenuItem onSelect={()=>openSettingsAfterMenu("main-settings")}><Settings/>{t("设置")}</DropdownMenuItem>
+          <DropdownMenuSeparator/>
           <DropdownMenuItem onSelect={()=>setArchiveOpen("project")}><Archive/>{t("已归档项目")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={()=>setArchiveOpen("track")}><Archive/>{t("已归档任务轨")}</DropdownMenuItem>
           {archivedTasks.length>0 && <DropdownMenuItem onSelect={()=>setArchiveOpen("task")}><Archive/>{t("已归档事项")}</DropdownMenuItem>}
+          <DropdownMenuSeparator/>
           <DropdownMenuItem onSelect={chooseJsonImport}><Upload/>{t("导入 JSON")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={exportJson}><Download/>{t("导出 JSON")}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={()=>void openExample()}><BookOpen/>{t("打开示例")}</DropdownMenuItem>
+          <DropdownMenuSeparator/>
+          <DropdownMenuItem onSelect={()=>{pendingMenuEditor.current={key:"main-settings",open:()=>setFeedbackOpen(true)};}}><Mail/>{t("意见反馈")}</DropdownMenuItem>
         </DropdownMenuContent></DropdownMenu>
         <span className="toolbar-wordmark" aria-label="SquiTLe">SquiTLe</span>
         <Tabs className="zoom-control" value={theme} onValueChange={value=>setTheme(value as "light"|"dark"|"system")} aria-label={t("主题切换")}><TabsList>{([["light","白天",Sun],["dark","晚上",Moon],["system","跟随系统",Monitor]] as const).map(([value,label,Icon])=><TabsTrigger key={value} value={value} aria-label={t(label)} title={t(label)}><Icon className="size-4"/></TabsTrigger>)}</TabsList></Tabs>
@@ -2174,12 +2201,6 @@ function TimelineWorkspace() {
         <div className="toolbar-utilities">
           <AnnouncementsPopover/>
           <Popover><PopoverTrigger asChild><Button variant="ghost" size="icon" aria-label={t("操作帮助")} title={t("操作帮助")}><CircleHelp/></Button></PopoverTrigger><PopoverContent align="end"><div className="help-list"><strong>{t("操作帮助")}</strong>{["拖动事项边缘：调整日期或拉出连线","拖动空白处：平移时间","单击事项或连线：选中","双击事项：编辑；双击空白：新建","Ctrl / ⌘ + C：复制选中事项","Ctrl / ⌘ + X：剪切选中事项","单击空白日期后 Ctrl / ⌘ + V：从该处粘贴","Delete / Backspace：删除选中项","Ctrl / ⌘ + Z：撤销","编辑和设置中 Enter：保存"].map(item=><p key={item}>{t(item)}</p>)}</div></PopoverContent></Popover>
-          <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("外观与更多设置")} title={t("外观与更多设置")}><Ellipsis/></Button></DropdownMenuTrigger><DropdownMenuContent align="end" onCloseAutoFocus={event=>finishMenuClose(event,"more-settings")}>
-            <DropdownMenuItem onSelect={()=>openSettingsAfterMenu("more-settings")}><Settings/>{t("外观与设置")}</DropdownMenuItem>
-            <DropdownMenuItem onSelect={()=>void openExample()}><BookOpen/>{t("打开示例")}</DropdownMenuItem>
-            <DropdownMenuSeparator/>
-            <DropdownMenuItem onSelect={()=>{pendingMenuEditor.current={key:"more-settings",open:()=>setFeedbackOpen(true)};}}><Mail/>{t("意见反馈")}</DropdownMenuItem>
-          </DropdownMenuContent></DropdownMenu>
         </div>
       </div>
     </header>
@@ -2471,13 +2492,15 @@ function TimelineWorkspace() {
           </div>
           {settingsCategory==="general"&&<>
             <div className="setting-row"><div><strong>{t("编辑展示方式")}</strong><p>{t("选择编辑事项和新建内容的展示方式。")}</p></div><Tabs value={editorMode} onValueChange={value=>setEditorMode(restoreEditorMode(value))}><TabsList><TabsTrigger value="adjacent">{t("事项旁浮窗")}</TabsTrigger><TabsTrigger value="panel">{t("左侧展开")}</TabsTrigger><TabsTrigger value="dialog">{t("弹窗")}</TabsTrigger></TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("悬停扩张速度")}</strong></div><Tabs value={hoverSpeed} onValueChange={value=>setHoverSpeed(value as typeof hoverSpeed)}><TabsList><TabsTrigger value="fast">{t("快")}</TabsTrigger><TabsTrigger value="medium">{t("中")}</TabsTrigger><TabsTrigger value="slow">{t("慢")}</TabsTrigger></TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("事项悬停操作提示")}</strong><p>{t("悬停事项时显示可执行操作。")}</p></div><Switch checked={taskHoverHints} onCheckedChange={setTaskHoverHints} aria-label={t("事项悬停操作提示")}/></div>
-            <div className="setting-row"><div><strong>{t("插入新行等待时间")}</strong><p>{t("事项停在两行之间后，提示和完整行依次展开。")}</p></div><PresetTabs value={insertionDelay} onChange={value=>setInsertionDelay(Number(value))} options={[[t("快"),150],[t("中"),300],[t("慢"),600]]}/></div>
+            <details className="settings-disclosure"><summary>{t("高级")}</summary><div className="settings-disclosure-body">
+              <div className="setting-row"><div><strong>{t("悬停扩张速度")}</strong></div><Tabs value={hoverSpeed} onValueChange={value=>setHoverSpeed(value as typeof hoverSpeed)}><TabsList><TabsTrigger value="fast">{t("快")}</TabsTrigger><TabsTrigger value="medium">{t("中")}</TabsTrigger><TabsTrigger value="slow">{t("慢")}</TabsTrigger></TabsList></Tabs></div>
+              <div className="setting-row"><div><strong>{t("插入新行等待时间")}</strong><p>{t("事项停在两行之间后，提示和完整行依次展开。")}</p></div><PresetTabs value={insertionDelay} onChange={value=>setInsertionDelay(Number(value))} options={[[t("快"),150],[t("中"),300],[t("慢"),600]]}/></div>
+            </div></details>
           </>}
           {settingsCategory==="sync"&&<>
             <div className="setting-row"><div><strong>{t("同步方式")}</strong><p>{t("本地保存始终开启；启用云端后，修改会自动同步到自己的其他设备。")}</p></div><Tabs value={syncProvider} onValueChange={value=>value==="sites"?enableCloudSync():value==="webdav"?selectWebDav():disableCloudSync()}><TabsList><TabsTrigger value="local">{t("仅本地")}</TabsTrigger><TabsTrigger value="sites">{t("Squitle 云端")}</TabsTrigger><TabsTrigger value="webdav">WebDAV</TabsTrigger></TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("默认数据源")}</strong><p>{t("首次连接时按此选项处理；两端同时修改时会保留双方版本并询问，避免覆盖新编辑。")}</p></div><Tabs value={syncDataPreference} onValueChange={rememberSyncDataPreference}><TabsList><TabsTrigger value="ask">{t("每次询问")}</TabsTrigger><TabsTrigger value="merge">{t("自动合并")}</TabsTrigger><TabsTrigger value="cloud">{t("优先云端")}</TabsTrigger><TabsTrigger value="device">{t("优先此设备")}</TabsTrigger></TabsList></Tabs></div>
+            {syncProvider!=="local"&&<div className="setting-row"><div><strong>{t("默认数据源")}</strong><p>{t("首次连接时按此选项处理；两端同时修改时会保留双方版本并询问，避免覆盖新编辑。")}</p></div><Tabs value={syncDataPreference} onValueChange={rememberSyncDataPreference}><TabsList><TabsTrigger value="ask">{t("每次询问")}</TabsTrigger><TabsTrigger value="merge">{t("自动合并")}</TabsTrigger><TabsTrigger value="cloud">{t("优先云端")}</TabsTrigger><TabsTrigger value="device">{t("优先此设备")}</TabsTrigger></TabsList></Tabs></div>}
             {syncProvider==="webdav"&&<fieldset className="settings-section"><legend>{t("WebDAV 连接")}</legend>
               <div className="setting-row"><div><strong>{t("服务")}</strong></div><Tabs value={webDavService} onValueChange={value=>{const service=value as typeof webDavService;setWebDavService(service);if(service==="nutstore")setWebDavUrl(NUTSTORE_WEBDAV_URL);}}><TabsList><TabsTrigger value="nutstore">{t("坚果云")}</TabsTrigger><TabsTrigger value="custom">{t("其他 WebDAV")}</TabsTrigger></TabsList></Tabs></div>
               <div className="setting-row"><div><strong>{t("文件地址")}</strong><p>{t(webDavService==="nutstore"?"坚果云地址已自动设置，数据保存为根目录下的 squitle.json。":"请输入指向 JSON 文件的完整 HTTPS 地址。")}</p></div><Input data-enter-action="local" className="max-w-sm" value={webDavService==="nutstore"?NUTSTORE_WEBDAV_URL:webDavUrl} disabled={webDavService==="nutstore"} inputMode="url" autoCapitalize="none" spellCheck={false} onChange={event=>setWebDavUrl(event.target.value)} placeholder="https://example.com/dav/squitle.json"/></div>
@@ -2489,11 +2512,8 @@ function TimelineWorkspace() {
               <div className="setting-row"><div><strong>{t("同步账号")}</strong><p>{syncAccount.email}</p></div><Button variant="outline" asChild><a href="/sync/signout">{t("退出登录")}</a></Button></div>
               <div className="setting-row"><div><strong>{t("同步状态")}</strong><p>{lastSyncedAt?t("上次同步：{0}",new Date(lastSyncedAt).toLocaleString(language==="zh"?"zh-CN":"en-US")):t("尚未完成首次同步")}</p></div><Button variant="outline" disabled={syncProvider==="local"||(syncProvider==="webdav"&&!webDavEnabled)||syncStatus==="syncing"} onClick={()=>void performCloudSync()}><RefreshCw className={`size-4 ${syncStatus==="syncing"?"animate-spin":""}`}/>{t(syncStatus==="syncing"?"正在同步":"立即同步")}</Button></div>
             </>}
-            <fieldset className="settings-section"><legend>{t("同步安全")}</legend><p className="meta">{t("首次连接或两台设备同时修改时，Squitle 会让你选择保留哪个版本，并在当前浏览器保存被替换版本的恢复副本。")}</p></fieldset>
             <div className="setting-row"><div><strong>{t("数据存储")}</strong><p>{t("导出当前排期和设置，或从 JSON 备份恢复。")}</p></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={chooseJsonImport}><Upload className="size-4"/>{t("导入 JSON")}</Button><Button variant="outline" onClick={exportJson}><Download className="size-4"/>{t("导出 JSON")}</Button></div></div>
             <fieldset className="settings-section"><legend>{t("TimeLine 管理")}</legend><div className="timeline-manager-list">{timelines.map(entry=><div key={entry.documentId} className="timeline-manager-row" data-active={entry.documentId===activeTimelineId||undefined}><Button type="button" size="sm" variant={entry.documentId===activeTimelineId?"secondary":"outline"} onClick={()=>void switchTimeline(entry.documentId)} disabled={entry.documentId===activeTimelineId}>{t(entry.documentId===activeTimelineId?"当前":"打开")}</Button><Input data-enter-action="local" maxLength={80} value={timelineDrafts[entry.documentId]??entry.title} onChange={event=>setTimelineDrafts(current=>({...current,[entry.documentId]:event.target.value}))} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void commitTimelineRename(entry);}}} aria-label={t("TimeLine 名称")}/><Button type="button" size="icon" variant="ghost" aria-label={t("保存名称")} onClick={()=>void commitTimelineRename(entry)}><Check className="size-4"/></Button><Button type="button" size="icon" variant="ghost" className="text-[var(--destructive)]" aria-label={t("删除 TimeLine：{0}",entry.title)} disabled={timelines.length<=1} onClick={()=>setPendingTimelineDelete(entry)}><Trash2 className="size-4"/></Button></div>)}</div><p className="meta">{t("选择要编辑的 TimeLine；名称会随云同步保存。至少保留一个 TimeLine。")}</p></fieldset>
-            <div className="setting-row"><strong>{t("偏好设置")}</strong><Button variant="outline" onClick={()=>setConfirmPreferenceReset(true)}>{t("恢复所有偏好…")}</Button></div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-sm"><strong>{t("关于 SquiTLe")}</strong><a href="https://github.com/Tz-Hu/SquiTLe" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-[var(--primary)] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4" aria-label={t("GitHub 仓库（在新标签页打开）")}>{t("GitHub 仓库")}<ExternalLink className="size-3.5" aria-hidden="true"/></a></div>
           </>}
           {settingsCategory==="timeline"&&<>
             <div className="setting-row"><div><strong>{t("每周起始日")}</strong></div><Tabs value={String(weekStart)} onValueChange={value=>setWeekStart(Number(value) as 0|1)}><TabsList><TabsTrigger value="1">{t("周一")}</TabsTrigger><TabsTrigger value="0">{t("周日")}</TabsTrigger></TabsList></Tabs></div>
@@ -2511,38 +2531,46 @@ function TimelineWorkspace() {
 <div className="work-type-list">{Object.entries(colors).map(([type,color])=><div key={type} className="work-type-item"><input className="work-type-name" maxLength={24} value={workTypeDrafts[type]??displayWorkType(type)} aria-label={t("编辑工作类型名称：{0}",t(type))} onChange={event=>setWorkTypeDrafts(current=>({...current,[type]:event.target.value}))} onBlur={()=>{const draft=workTypeDrafts[type];if(draft!==undefined)commitWorkTypeRename(type,draft);}} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();event.currentTarget.blur();}else if(event.key==="Escape"){event.preventDefault();setWorkTypeDrafts(current=>{const next={...current};delete next[type];return next;});event.currentTarget.blur();}}}/><label className="work-type-color"><input type="color" value={color} aria-label={t("{0}分类色",t(type))} onChange={event=>setColors(current=>({...current,[type]:event.target.value}))}/><span aria-hidden="true">{color.toUpperCase()}</span></label><button type="button" disabled={workTypes.length<=1} aria-label={t("删除工作类型：{0}",t(type))} onClick={()=>setPendingWorkTypeDelete(type)}><X size={14}/></button></div>)}</div><div className="custom-type-editor"><Input maxLength={24} value={customTypeName} onChange={event=>setCustomTypeName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();addWorkType();}}} placeholder={t("工作类型名称")}/><input type="color" value={customTypeColor} aria-label={t("自定义工作类型颜色")} onChange={event=>setCustomTypeColor(event.target.value)}/><Button type="button" variant="outline" onClick={()=>addWorkType()}>{t("添加")}</Button></div>
             </div></details>
             <details className="settings-disclosure"><summary>{t("事项条样式")}</summary><div className="settings-disclosure-body">
-            {Object.entries(appearanceFields).filter(([key])=>["barHeight","barRadius","barFill","completedOpacity"].includes(key)).map(([key,field])=>{const name=key as keyof typeof appearancePresetValues;return <div key={key} className="setting-row"><div><strong>{t(field.label)}</strong></div><PresetTabs value={appearance[name]} onChange={value=>setAppearance(current=>({...current,[name]:Number(value)}))} options={appearancePresetLabels[name].map(([label,value])=>[t(label),value])}/></div>;})}
+            {Object.entries(appearanceFields).filter(([key])=>["barHeight","barRadius","barFill","completedOpacity"].includes(key)).map(([key,field])=>{const name=key as keyof typeof appearancePresetValues;const inactive=name==="completedOpacity"&&completedMode!=="fade";return <div key={key} className="setting-row" data-disabled={inactive||undefined}><div><strong>{t(field.label)}</strong>{inactive&&<p>{t("仅在“淡化”模式下生效。")}</p>}</div><PresetTabs value={appearance[name]} onChange={value=>{if(!inactive)setAppearance(current=>({...current,[name]:Number(value)}));}} options={appearancePresetLabels[name].map(([label,value])=>[t(label),value])}/></div>;})}
             </div></details>
           </>}
           {settingsCategory==="links"&&<>
-            <div className="setting-row"><div><strong>{t("自动选择连接边缘")}</strong><p>{t("按事项相对位置选择更自然的连接边缘。")}</p></div><Checkbox checked={autoConnectionSides} onCheckedChange={value=>setAutoConnectionSides(value===true)}/></div>
-            <div className="setting-row"><div><strong>{t("连接点与事项边缘距离（像素）")}</strong><p>{t("控制上下日期连接点与悬停展开后事项边缘的距离。")}</p></div><PresetTabs value={handleGap} onChange={value=>setHandleGap(Number(value))} options={[[t("近"),2],[t("标准"),4],[t("远"),8],[t("最远"),12]]}/></div>
-            <div className="setting-row"><div><strong>{t("连接点大小（像素）")}</strong></div><PresetTabs value={handleWidth} onChange={value=>setHandleWidth(Number(value))} options={[[t("小"),4],[t("标准"),6],[t("大"),8],[t("特大"),10]]}/></div>
+            <div className="setting-row"><div><strong>{t("自动选择连接边缘")}</strong><p>{t("按事项相对位置选择更自然的连接边缘。")}</p></div><Switch checked={autoConnectionSides} onCheckedChange={setAutoConnectionSides} aria-label={t("自动选择连接边缘")}/></div>
             <div className="setting-row"><div><strong>{t("默认连线不透明度")}</strong></div><PresetTabs value={appearance.lineOpacity} onChange={value=>setAppearance(current=>({...current,lineOpacity:Number(value)}))} options={appearancePresetLabels.lineOpacity.map(([label,value])=>[t(label),value])}/></div>
-            <div className="setting-row"><div><strong>{t("连线粗细")}</strong></div><Tabs value={edgeLevel} onValueChange={value=>setEdgeLevel(value as EdgeLevel)}><TabsList>{([['thin','细'],['regular','标准'],['thick','粗'],['bold','加粗']] as const).map(([value,label])=><TabsTrigger key={value} value={value}>{t(label)}</TabsTrigger>)}</TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("箭头大小")}</strong></div><Tabs value={arrowLevel} onValueChange={value=>setArrowLevel(value as ArrowLevel)}><TabsList>{([['small','小'],['regular','标准'],['large','大'],['xlarge','特大']] as const).map(([value,label])=><TabsTrigger key={value} value={value}>{t(label)}</TabsTrigger>)}</TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("箭头形状")}</strong></div><Tabs value={arrowShape} onValueChange={value=>setArrowShape(restoreArrowShape(value))}><TabsList>{([['standard','标准三角'],['wide-triangle','宽扁实心'],['wide-chevron','宽扁折线']] as const).map(([value,label])=>{const size=arrowDimensions(value,9);return <TabsTrigger key={value} value={value}><svg width="24" height="18" viewBox="0 0 24 18" aria-hidden="true"><path d={arrowPath(12,14,-1,size.width,size.height,value)} fill={value==="wide-chevron"?"none":"currentColor"} stroke={value==="wide-chevron"?"currentColor":undefined} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>{t(label)}</TabsTrigger>;})}</TabsList></Tabs></div>
+            <details className="settings-disclosure"><summary>{t("高级")}</summary><div className="settings-disclosure-body">
+              <div className="setting-row"><div><strong>{t("连接点与事项边缘距离")}</strong><p>{t("控制上下日期连接点与悬停展开后事项边缘的距离。")}</p></div><PresetTabs value={handleGap} onChange={value=>setHandleGap(Number(value))} options={[[t("近"),2],[t("标准"),4],[t("远"),8],[t("最远"),12]]}/></div>
+              <div className="setting-row"><div><strong>{t("连接点大小")}</strong></div><PresetTabs value={handleWidth} onChange={value=>setHandleWidth(Number(value))} options={[[t("小"),4],[t("标准"),6],[t("大"),8],[t("特大"),10]]}/></div>
+              <div className="setting-row"><div><strong>{t("连线粗细")}</strong></div><Tabs value={edgeLevel} onValueChange={value=>setEdgeLevel(value as EdgeLevel)}><TabsList>{([['thin','细'],['regular','标准'],['thick','粗'],['bold','加粗']] as const).map(([value,label])=><TabsTrigger key={value} value={value}>{t(label)}</TabsTrigger>)}</TabsList></Tabs></div>
+              <div className="setting-row"><div><strong>{t("箭头大小")}</strong></div><Tabs value={arrowLevel} onValueChange={value=>setArrowLevel(value as ArrowLevel)}><TabsList>{([['small','小'],['regular','标准'],['large','大'],['xlarge','特大']] as const).map(([value,label])=><TabsTrigger key={value} value={value}>{t(label)}</TabsTrigger>)}</TabsList></Tabs></div>
+              <div className="setting-row"><div><strong>{t("箭头形状")}</strong></div><Tabs value={arrowShape} onValueChange={value=>setArrowShape(restoreArrowShape(value))}><TabsList>{([['standard','标准三角'],['wide-triangle','宽扁实心'],['wide-chevron','宽扁折线']] as const).map(([value,label])=>{const size=arrowDimensions(value,9);return <TabsTrigger key={value} value={value}><svg width="24" height="18" viewBox="0 0 24 18" aria-hidden="true"><path d={arrowPath(12,14,-1,size.width,size.height,value)} fill={value==="wide-chevron"?"none":"currentColor"} stroke={value==="wide-chevron"?"currentColor":undefined} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>{t(label)}</TabsTrigger>;})}</TabsList></Tabs></div>
+            </div></details>
           </>}
           {settingsCategory==="inbox"&&<>
-            <div className="setting-row"><div><strong>{t("默认条目格式")}</strong></div><div className="flex gap-2">{inboxKinds.map(kind=><Button key={kind} variant={inboxKind===kind?"default":"outline"} aria-pressed={inboxKind===kind} onClick={()=>setInboxKind(kind)}>{t(kind==="checklist"?"勾选":kind==="numbered"?"编号":"圆点")}</Button>)}</div></div>
+            <div className="setting-row"><div><strong>{t("默认条目格式")}</strong></div><Tabs value={inboxKind} onValueChange={value=>setInboxKind(value as InboxKind)}><TabsList>{inboxKinds.map(kind=><TabsTrigger key={kind} value={kind}>{t(kind==="checklist"?"勾选":kind==="numbered"?"编号":"圆点")}</TabsTrigger>)}</TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("已完成条目")}</strong><p>{t("已完成条目始终移动到底部。")}</p></div><Tabs value={inboxCompleted} onValueChange={value=>setInboxCompleted(value as typeof inboxCompleted)}><TabsList><TabsTrigger value="show">{t("显示保留")}</TabsTrigger><TabsTrigger value="hide">{t("隐藏")}</TabsTrigger></TabsList></Tabs></div>
-            <div className="setting-row"><div><strong>{t("毛玻璃强度")}</strong><p>{t("调节 TodoList 面板的透明与模糊程度，“无”为纯实心。")}</p></div><PresetTabs value={inboxGlass} onChange={value=>setInboxGlass(clampInboxGlass(Number(value)))} options={[[t("无"),0],[t("低"),50],[t("中"),100],[t("高"),150]]}/></div>
           </>}
           {settingsCategory==="appearance"&&<>
             <div className="setting-row"><div><strong>{t("主题")}</strong></div><Tabs value={theme} onValueChange={value=>setTheme(value as typeof theme)}><TabsList><TabsTrigger value="light">{t("白天")}</TabsTrigger><TabsTrigger value="dark">{t("晚上")}</TabsTrigger><TabsTrigger value="system">{t("跟随系统")}</TabsTrigger></TabsList></Tabs></div>
+            <div className="setting-row"><div><strong>{t("界面毛玻璃强度")}</strong><p>{t("调节 TodoList、菜单与弹窗的毛玻璃效果，“无”为纯实心。")}</p></div><PresetTabs value={inboxGlass} onChange={value=>setInboxGlass(clampInboxGlass(Number(value)))} options={[[t("无"),0],[t("低"),50],[t("中"),100],[t("高"),150]]}/></div>
             <fieldset className="settings-section"><legend>{resolvedTheme==="light"?t("白天颜色预设"):t("晚上颜色预设")}</legend><div className="preset-grid">{[...builtInColorPresets,...customColorPresets].filter(preset=>preset.mode===resolvedTheme).map(preset=><div key={preset.id} className="color-preset-card"><button onClick={()=>applyColorPreset(preset)}><span>{preset.builtin?t(preset.name):preset.name}</span><span className="preset-swatches" aria-hidden="true"><i style={{background:preset.primary}}/><i style={{background:preset.table.canvas}}/><i style={{background:preset.table.project}}/>{Object.values(preset.categories).map((color,index)=><i key={index} style={{background:color}}/>)}</span></button>{!preset.builtin&&<button className="preset-delete" aria-label={t("删除颜色预设：{0}",preset.name)} onClick={()=>setCustomColorPresets(current=>current.filter(item=>item.id!==preset.id))}><X size={14}/></button>}</div>)}</div>
               <div className="flex items-center gap-2"><Input value={presetName} maxLength={40} onChange={event=>setPresetName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"){event.preventDefault();saveColorPreset();}}} placeholder={t("预设名称（可选）")}/><Button variant="outline" onClick={saveColorPreset}>{t("保存当前配色")}</Button></div><p className="meta">{t("留空时自动命名为“自定义#编号”；同名预设会更新。")}</p>
             </fieldset>
             <details className="settings-disclosure"><summary>{t("自定义配色")}</summary><div className="settings-disclosure-body">
             <div className="setting-row"><div><strong>{t("折叠项目摘要颜色")}</strong><p>{t("用于项目折叠后右侧的摘要事项条。")}</p></div><label className="flex items-center gap-2"><span className="meta font-mono">{collapsedProjectColor.toUpperCase()}</span><input type="color" value={collapsedProjectColor} aria-label={t("折叠项目摘要颜色")} onChange={event=>setCollapsedProjectColor(event.target.value)}/></label></div>
             <div className="setting-row"><div><strong>{t("折叠事项不透明度")}</strong><p>{t("控制项目折叠后右侧摘要事项条的透明程度。")}</p></div><PresetTabs value={appearance.collapsedOpacity} onChange={value=>setAppearance(current=>({...current,collapsedOpacity:Number(value)}))} options={appearancePresetLabels.collapsedOpacity.map(([label,value])=>[t(label),value])}/></div>
-            <fieldset className="settings-section"><legend>{t("新建项目颜色")}</legend><label className="flex items-center justify-between gap-3"><span>{t("文字颜色")}</span><span className="flex items-center gap-2"><span className="meta font-mono">{primaryColor.toUpperCase()}</span><input type="color" value={primaryColor} aria-label={t("新建项目颜色")} onChange={event=>setPrimaryColor(event.target.value)}/></span></label></fieldset>
+            <fieldset className="settings-section"><legend>{t("主题强调色")}</legend><label className="flex items-center justify-between gap-3"><span>{t("强调色")}</span><span className="flex items-center gap-2"><span className="meta font-mono">{primaryColor.toUpperCase()}</span><input type="color" value={primaryColor} aria-label={t("主题强调色")} onChange={event=>setPrimaryColor(event.target.value)}/></span></label></fieldset>
             <fieldset className="settings-section"><legend>{t("表格颜色")}</legend><p className="meta">{t("当前调整")}{resolvedTheme==="light"?t("白天"):t("晚上")}{t("配色，实时预览并自动保存。两种模式分别记忆。")}</p>{(Object.entries(tableColorLabels) as [keyof TableColors,string][]).map(([key,label])=><label key={key} className="flex items-center justify-between gap-3"><span>{t(label)}</span><span className="flex items-center gap-2"><span className="meta font-mono">{tablePalettes[resolvedTheme][key].toUpperCase()}</span><input type="color" value={tablePalettes[resolvedTheme][key]} aria-label={t("{0}颜色",t(label))} onChange={event=>{const color=event.target.value;setTablePalettes(current=>({...current,[resolvedTheme]:{...current[resolvedTheme],[key]:color}}));}}/></span></label>)}</fieldset>
             </div></details>
           </>}
         </div>
     </div>
-      <DialogFooter><Button variant="secondary" onClick={finishSettings}>{t("完成")}</Button></DialogFooter>
+      <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2 sm:justify-between">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="button" variant="ghost" size="sm" className="text-[var(--muted-foreground)]" onClick={()=>setConfirmPreferenceReset(true)}>{t("恢复所有偏好…")}</Button>
+          <a href="https://github.com/Tz-Hu/SquiTLe" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)] underline-offset-4 hover:text-[var(--foreground)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-4" aria-label={t("GitHub 仓库（在新标签页打开）")}>SquiTLe v{packageInfo.version}<ExternalLink className="size-3" aria-hidden="true"/></a>
+        </div>
+        <Button variant="secondary" onClick={finishSettings}>{t("完成")}</Button>
+      </DialogFooter>
     </DialogContent></Dialog>
     <AlertDialog open={confirmPreferenceReset} onOpenChange={setConfirmPreferenceReset}>
       <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("恢复所有偏好？")}</AlertDialogTitle>

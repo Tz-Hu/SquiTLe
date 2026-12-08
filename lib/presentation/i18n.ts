@@ -312,9 +312,9 @@ export const english:Record<string,string>={
 "已撤回删除。":"Deletion undone.",
 "删除颜色预设：{0}":"Delete color preset: {0}",
 "颜色预设已保存。":"Color preset saved.",
-"连接点与事项边缘距离（像素）":"Connection-point distance from task edge (px)",
+"连接点与事项边缘距离":"Connection-point distance from task edge",
 "控制上下日期连接点与悬停展开后事项边缘的距离。":"Set the distance between the top/bottom date points and the hover-expanded task edge.",
-"连接点大小（像素）":"Connection-point size (px)",
+"连接点大小":"Connection-point size",
 "怎么上个大学那么多事儿":"Why does university come with so many things?",
 "嗯哼⚡️啊哈哈还有这么多活🔥要干💦":"Uh-huh ⚡️ haha, still so much work 🔥 to do 💦",
 "你理清楚了吗":"Have you sorted it out?",
@@ -647,12 +647,16 @@ export const english:Record<string,string>={
   "复制邮箱": "Copy email",
   "已复制反馈邮箱。": "Feedback email copied.",
   "复制失败，请手动选中复制。": "Copy failed. Please select and copy manually.",
-  "毛玻璃强度": "Frosted glass intensity",
-  "调节 TodoList 面板的透明与模糊程度，“无”为纯实心。": "Adjust TodoList panel translucency and blur; None is fully solid.",
+  "界面毛玻璃强度": "Frosted glass intensity",
+  "调节 TodoList、菜单与弹窗的毛玻璃效果，“无”为纯实心。": "Adjust frosted glass intensity for TodoList, menus, and dialogs; None is fully solid.",
   "重复事项、顶栏优化与 TodoList 毛玻璃": "Recurring tasks, toolbar refresh, and TodoList frosted glass",
   "支持创建按天、按周或按月重复的周期性事项；删除或取消重复事项时，可选择仅处理本次或停止整个系列。": "Create recurring tasks on daily, weekly, or monthly schedules, and choose to cancel only one occurrence or stop the entire series.",
   "顶栏视觉更清爽：同步状态移至时间线标题旁，意见反馈收进右上角菜单；修复打开宽屏设置后任务轨列宽被收窄的问题。": "Cleaner toolbar layout: sync status now sits next to the timeline title, feedback moved into the top-right menu, and rail width stays intact after closing wide settings.",
-  "TodoList 面板新增毛玻璃效果，可在「设置 → TodoList」中按无、低、中、高 4 档自由调节，并优化了日期排版与折叠交互。": "TodoList now features a frosted glass finish with 4 preset levels (None, Low, Medium, High) under Settings → TodoList, plus refined date formatting and collapse behavior."
+  "TodoList、菜单与弹窗支持统一毛玻璃效果，可在「设置 → 外观与颜色」中按无、低、中、高 4 档自由调节，并优化了 TodoList 日期排版与折叠交互。": "TodoList, menus, and dialogs now share a unified frosted glass finish with 4 preset levels (None, Low, Medium, High) under Settings → Appearance, plus refined TodoList date formatting and collapse behavior.",
+  "高级": "Advanced",
+  "主题强调色": "Theme accent color",
+  "强调色": "Accent color",
+  "仅在“淡化”模式下生效。": "Applies only in Faded mode."
 };
 export function translate(language:Language,key:string,...args:(string|number)[]){
   const text=language==="en"?(english[key]??key):key;

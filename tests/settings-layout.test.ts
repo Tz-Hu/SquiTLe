@@ -1,22 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth} from "../lib/presentation/settings-layout.ts";
+import {migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_WIDTH_DEFAULT,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX,SETTINGS_NAV_DEFAULT,SETTINGS_NAV_MIN,SETTINGS_NAV_MAX} from "../lib/presentation/settings-layout.ts";
 
 test("settings navigation stays draggable while preserving usable detail width",()=>{
-  assert.equal(clampSettingsNavWidth(80,900),120);
-  assert.equal(clampSettingsNavWidth(220,900),220);
-  assert.equal(clampSettingsNavWidth(420,900),300);
-  assert.equal(clampSettingsNavWidth(300,540),212);
+  assert.equal(clampSettingsNavWidth(80,900),SETTINGS_NAV_MIN);
+  assert.equal(clampSettingsNavWidth(180,900),180);
+  assert.equal(clampSettingsNavWidth(420,900),SETTINGS_NAV_MAX);
+  assert.equal(clampSettingsNavWidth(300,480),192);
 });
 
 test("missing and corrupt stored widths use defaults, while valid widths survive or clamp",()=>{
   for(const value of [null,undefined,"","  ","bad",0,-1,Infinity]){
-    assert.equal(storedSettingsWidth(value,620,1040)??760,760);
-    assert.equal(storedSettingsWidth(value,120,300)??180,180);
+    assert.equal(storedSettingsWidth(value,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX)??SETTINGS_WIDTH_DEFAULT,600);
+    assert.equal(storedSettingsWidth(value,SETTINGS_NAV_MIN,SETTINGS_NAV_MAX)??SETTINGS_NAV_DEFAULT,136);
   }
-  assert.equal(storedSettingsWidth("813",620,1040),813);
-  assert.equal(storedSettingsWidth(500,620,1040),620);
-  assert.equal(storedSettingsWidth("420",120,300),300);
+  assert.equal(storedSettingsWidth("720",SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX),720);
+  assert.equal(storedSettingsWidth(400,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX),480);
+  assert.equal(storedSettingsWidth("420",SETTINGS_NAV_MIN,SETTINGS_NAV_MAX),260);
 });
 
 test("legacy personal defaults move to Interaction once and preserve newer choices",()=>{

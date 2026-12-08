@@ -1,6 +1,10 @@
-export const SETTINGS_NAV_MIN=120;
-export const SETTINGS_NAV_MAX=300;
-export const SETTINGS_DETAIL_MIN=320;
+export const SETTINGS_WIDTH_DEFAULT=600;
+export const SETTINGS_WIDTH_MIN=480;
+export const SETTINGS_WIDTH_MAX=960;
+export const SETTINGS_NAV_DEFAULT=136;
+export const SETTINGS_NAV_MIN=112;
+export const SETTINGS_NAV_MAX=260;
+export const SETTINGS_DETAIL_MIN=280;
 export const SETTINGS_DIVIDER_WIDTH=8;
 
 export function clampSettingsNavWidth(width:number,layoutWidth:number){

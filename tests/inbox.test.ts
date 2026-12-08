@@ -62,8 +62,8 @@ test('TodoList frosted glass strength snaps to 4 preset levels and maps to CSS p
   assert.equal(clampInboxGlass(80),100);
   assert.equal(clampInboxGlass(125),150);
   assert.equal(clampInboxGlass(200),150);
-  assert.deepEqual(inboxGlassStyle(0),{enabled:false,alphaLight:100,alphaDark:100,blurPx:0,saturate:1});
-  assert.deepEqual(inboxGlassStyle(50),{enabled:true,alphaLight:64,alphaDark:61,blurPx:14,saturate:1.5});
-  assert.deepEqual(inboxGlassStyle(100),{enabled:true,alphaLight:38,alphaDark:34,blurPx:24,saturate:1.9});
-  assert.deepEqual(inboxGlassStyle(150),{enabled:true,alphaLight:14,alphaDark:12,blurPx:34,saturate:2.3});
+  assert.deepEqual(inboxGlassStyle(0),{enabled:false,alphaLight:100,alphaDark:100,blurPx:0,saturate:1,surfaceAlphaLight:100,surfaceAlphaDark:100,surfaceBlurPx:0,surfaceSaturate:1});
+  assert.deepEqual(inboxGlassStyle(50),{enabled:true,alphaLight:64,alphaDark:61,blurPx:14,saturate:1.5,surfaceAlphaLight:86,surfaceAlphaDark:84,surfaceBlurPx:12,surfaceSaturate:1.3});
+  assert.deepEqual(inboxGlassStyle(100),{enabled:true,alphaLight:38,alphaDark:34,blurPx:24,saturate:1.9,surfaceAlphaLight:76,surfaceAlphaDark:72,surfaceBlurPx:18,surfaceSaturate:1.5});
+  assert.deepEqual(inboxGlassStyle(150),{enabled:true,alphaLight:14,alphaDark:12,blurPx:34,saturate:2.3,surfaceAlphaLight:62,surfaceAlphaDark:58,surfaceBlurPx:24,surfaceSaturate:1.8});
 });

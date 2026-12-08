@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 let textCanvas:HTMLCanvasElement|undefined;
 
-export function ExpandingTaskLabel({ title, width, height, active, completed=false, compact=false, onScaleChange }:{compact?:boolean;title:string;width:number;height:number;active:boolean;completed?:boolean;onScaleChange?:(scale:number)=>void}) {
+export function ExpandingTaskLabel({ title, expandedTitle, width, height, active, completed=false, compact=false, onScaleChange }:{compact?:boolean;title:string;expandedTitle?:string;width:number;height:number;active:boolean;completed?:boolean;onScaleChange?:(scale:number)=>void}) {
+  const fullTitle=expandedTitle??title;
   const measure=useRef<HTMLSpanElement>(null);
   const label=useRef<HTMLSpanElement>(null);
   const [compactTitle,setCompactTitle]=useState(title);
@@ -47,15 +48,15 @@ export function ExpandingTaskLabel({ title, width, height, active, completed=fal
     calculate();
     void document.fonts.ready.then(calculate);
     return()=>{alive=false;};
-  },[title,width,height]);
+  },[fullTitle,width,height]);
   useEffect(()=>{onScaleChange?.(scale);},[scale]);
   const expanded=active;
   const size=expanded?Math.max(scale,1.06):1;
   return <>
     <span ref={label} className={`pointer-events-none min-w-0 flex-1 overflow-hidden whitespace-nowrap ${compact?"":"text-ellipsis"}`} style={{opacity:expanded?0:1,textDecoration:completed?"line-through":undefined}}>{compact?compactTitle:title}</span>
-    <span ref={measure} aria-hidden="true" className="pointer-events-none invisible absolute block whitespace-normal break-words leading-4" style={{width:Math.max(1,width-16)}}>{title}</span>
+    <span ref={measure} aria-hidden="true" className="pointer-events-none invisible absolute block whitespace-normal break-words leading-4" style={{width:Math.max(1,width-16)}}>{fullTitle}</span>
     <span aria-hidden="true" className={`task-label-expansion absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center overflow-hidden ${expanded?"pointer-events-auto":"pointer-events-none"}`} style={{width:width*size,height:height*size,opacity:expanded?1:0}}>
-      <span className="block w-full whitespace-normal break-words leading-4" style={{textDecoration:completed?"line-through":undefined}}>{title}</span>
+      <span className="block w-full whitespace-normal break-words leading-4" style={{textDecoration:completed?"line-through":undefined}}>{fullTitle}</span>
     </span>
   </>;
 }

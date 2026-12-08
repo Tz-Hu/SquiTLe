@@ -68,10 +68,10 @@ export function clampInboxGlass(value:unknown,fallback:InboxGlassLevel=DEFAULT_I
 }
 export function inboxGlassStyle(strength:number){
   const level=clampInboxGlass(strength);
-  if(level===0)return {enabled:false,alphaLight:100,alphaDark:100,blurPx:0,saturate:1};
-  if(level===50)return {enabled:true,alphaLight:64,alphaDark:61,blurPx:14,saturate:1.5};
-  if(level===100)return {enabled:true,alphaLight:38,alphaDark:34,blurPx:24,saturate:1.9};
-  return {enabled:true,alphaLight:14,alphaDark:12,blurPx:34,saturate:2.3};
+  if(level===0)return {enabled:false,alphaLight:100,alphaDark:100,blurPx:0,saturate:1,surfaceAlphaLight:100,surfaceAlphaDark:100,surfaceBlurPx:0,surfaceSaturate:1};
+  if(level===50)return {enabled:true,alphaLight:64,alphaDark:61,blurPx:14,saturate:1.5,surfaceAlphaLight:86,surfaceAlphaDark:84,surfaceBlurPx:12,surfaceSaturate:1.3};
+  if(level===100)return {enabled:true,alphaLight:38,alphaDark:34,blurPx:24,saturate:1.9,surfaceAlphaLight:76,surfaceAlphaDark:72,surfaceBlurPx:18,surfaceSaturate:1.5};
+  return {enabled:true,alphaLight:14,alphaDark:12,blurPx:34,saturate:2.3,surfaceAlphaLight:62,surfaceAlphaDark:58,surfaceBlurPx:24,surfaceSaturate:1.8};
 }
 const epochDay=(date:string)=>Math.floor(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7))-1,Number(date.slice(8,10)))/86400000);
 export function inboxTimeTone(item:InboxItem,today:string):InboxTimeTone{
