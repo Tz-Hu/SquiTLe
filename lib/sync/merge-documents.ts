@@ -11,7 +11,7 @@ export type DocumentMergeResult={document:ScheduleDocument;stats:DocumentMergeSt
 const normalized=(value:unknown)=>typeof value==="string"?value.trim().toLocaleLowerCase():"";
 const unique=<T>(values:T[])=>[...new Set(values)];
 const newerDocument=(local:ScheduleDocument,remote:ScheduleDocument)=>Date.parse(remote.updatedAt)>Date.parse(local.updatedAt)?remote:local;
-const taskKey=(task:Task)=>[normalized(task.title),task.start,task.end,task.milestone?"milestone":"task",normalized(task.type),normalized(task.memo)].join("\u001f");
+const taskKey=(task:Task)=>[normalized(task.title),task.start,task.end,task.milestone?"milestone":"task",normalized(task.type),normalized(task.memo),task.recurrence ? task.id : ""].join("\u001f");
 const inboxKey=(item:InboxItem)=>[normalized(item.text),item.date??"",item.endDate??"",item.taskId??""].join("\u001f");
 
 function mergeOutputs(preferred:TaskOutput[]=[],other:TaskOutput[]=[],idMap:Map<string,string>){

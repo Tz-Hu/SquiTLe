@@ -1,14 +1,14 @@
 "use client";
-import {useEffect,useMemo,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState,type CSSProperties} from "react";
 import {AlertTriangle,ArrowUpDown,ChevronDown,CircleHelp,GripVertical,ListTodo,Plus,X} from "lucide-react";
 import {useLocale} from "@/components/providers/locale-provider";
 import {Tooltip,TooltipContent,TooltipProvider,TooltipTrigger} from "@/components/ui/tooltip";
-import {extractInboxUrgency,inboxTimeTone,inboxUrgencyCount,isInboxItemOverdue,parseInboxInput,sortInboxItems,type InboxItem,type InboxKind,type InboxSort} from "@/lib/domain/inbox";
+import {DEFAULT_INBOX_GLASS,extractInboxUrgency,formatInboxDateRange,inboxGlassStyle,inboxTimeTone,inboxUrgencyCount,isInboxItemOverdue,parseInboxInput,sortInboxItems,type InboxItem,type InboxKind,type InboxSort} from "@/lib/domain/inbox";
 
-export function InboxPanel({items,defaultKind,sort,collapsed,title,size,completedVisibility,onCollapse,onChange,onDelete,onUndoDelete,onSortChange,onDrag,onSizeChange}: {
+export function InboxPanel({items,defaultKind,sort,collapsed,title,size,glass=DEFAULT_INBOX_GLASS,completedVisibility,onCollapse,onChange,onDelete,onRequestOccurrenceDelete,onUndoDelete,onSortChange,onDrag,onSizeChange}: {
   items:InboxItem[];defaultKind:InboxKind;sort:InboxSort;collapsed:boolean;onCollapse:(value:boolean)=>void;
-  title:string;size:{width:number;height:number};completedVisibility:"show"|"hide";onSortChange:(value:InboxSort)=>void;
-  onChange:(items:InboxItem[])=>void;onDelete:(item:InboxItem)=>void;onUndoDelete:()=>void;onDrag:(id:string|null)=>void;onSizeChange:(size:{width:number;height:number})=>void;
+  title:string;size:{width:number;height:number};glass?:number;completedVisibility:"show"|"hide";onSortChange:(value:InboxSort)=>void;
+  onChange:(items:InboxItem[])=>void;onDelete:(item:InboxItem)=>void;onRequestOccurrenceDelete:(taskId:string,startUndo:()=>void)=>boolean;onUndoDelete:()=>void;onDrag:(id:string|null)=>void;onSizeChange:(size:{width:number;height:number})=>void;
 }) {
   const {t}=useLocale();
   const [draft,setDraft]=useState<{id?:string;text:string;kind:InboxKind}|null>(null);
@@ -39,21 +39,37 @@ export function InboxPanel({items,defaultKind,sort,collapsed,title,size,complete
     onSizeChange({width:Math.max(minWidth,Math.min(maxWidth,gesture.width+gesture.startX-event.clientX)),height:Math.max(minHeight,Math.min(maxHeight,gesture.height+gesture.startY-event.clientY))});
   };
   const resizeEnd=(event:React.PointerEvent<HTMLButtonElement>)=>{if(resizeGesture.current?.pointerId===event.pointerId)resizeGesture.current=null;};
+  const startUndo=()=>{
+    if(undoTimer.current)clearInterval(undoTimer.current);
+    const until=Date.now()+3000;setUndoSeconds(3);
+    undoTimer.current=setInterval(()=>{const seconds=Math.ceil((until-Date.now())/1000);if(seconds<=0){if(undoTimer.current)clearInterval(undoTimer.current);undoTimer.current=null;setUndoSeconds(0);}else setUndoSeconds(seconds);},100);
+  };
   const requestDelete=(item:InboxItem)=>{
+    if(item.taskId && onRequestOccurrenceDelete(item.taskId,startUndo)){
+      if(deleteTimer.current)clearTimeout(deleteTimer.current);
+      setPendingDelete(null);return;
+    }
     if(pendingDelete!==item.id){
       setPendingDelete(item.id);if(deleteTimer.current)clearTimeout(deleteTimer.current);
       deleteTimer.current=setTimeout(()=>setPendingDelete(current=>current===item.id?null:current),2400);return;
     }
     if(deleteTimer.current)clearTimeout(deleteTimer.current);setPendingDelete(null);onDelete(item);
-    if(undoTimer.current)clearInterval(undoTimer.current);
-    const until=Date.now()+3000;setUndoSeconds(3);
-    undoTimer.current=setInterval(()=>{const seconds=Math.ceil((until-Date.now())/1000);if(seconds<=0){if(undoTimer.current)clearInterval(undoTimer.current);undoTimer.current=null;setUndoSeconds(0);}else setUndoSeconds(seconds);},100);
+    startUndo();
   };
   const undoDelete=()=>{if(undoTimer.current)clearInterval(undoTimer.current);undoTimer.current=null;setUndoSeconds(0);onUndoDelete();};
+  const glassStyle=inboxGlassStyle(glass);
+  const panelStyle={
+    width:size.width,
+    height:collapsed?undefined:size.height,
+    "--inbox-glass-alpha-light":`${glassStyle.alphaLight}%`,
+    "--inbox-glass-alpha-dark":`${glassStyle.alphaDark}%`,
+    "--inbox-glass-blur":`${glassStyle.blurPx}px`,
+    "--inbox-glass-saturate":String(glassStyle.saturate),
+  } as CSSProperties;
   let number=0;
-  return <TooltipProvider><aside className="inbox-panel" data-collapsed={collapsed} aria-label={title} style={{width:size.width,height:collapsed?undefined:size.height}} onClick={event=>event.stopPropagation()}>
+  return <TooltipProvider><aside className="inbox-panel" data-collapsed={collapsed} data-glass={glassStyle.enabled?"on":"off"} aria-label={title} style={panelStyle} onClick={event=>event.stopPropagation()}>
     <button className="inbox-resize-handle" aria-hidden={collapsed} tabIndex={collapsed?-1:0} aria-label={t("拖动调整 TodoList 大小")} title={t("拖动调整 TodoList 大小")} onPointerDown={event=>{if(collapsed)return;event.preventDefault();event.stopPropagation();event.currentTarget.setPointerCapture(event.pointerId);resizeGesture.current={pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,width:size.width,height:size.height};}} onPointerMove={resizeMove} onPointerUp={resizeEnd} onPointerCancel={resizeEnd}/>
-    <header title={t("双击折叠或展开")} onDoubleClick={event=>{if((event.target as Element).closest("button"))return;onCollapse(!collapsed);}}><ListTodo size={16}/><strong title={title}>{title}</strong><span className="meta">{items.length}</span><button className="inbox-collapse" aria-label={collapsed?t("展开 TodoList"):t("收起 TodoList")} aria-expanded={!collapsed} onClick={()=>onCollapse(!collapsed)}><ChevronDown size={16}/></button></header>
+    <header title={t("双击折叠或展开")} onDoubleClick={event=>{if((event.target as Element).closest("button"))return;onCollapse(!collapsed);}}><ListTodo size={15} className="inbox-header-icon"/><strong title={title}>{title}</strong><span className="inbox-count">{items.length}</span><button className="inbox-collapse" aria-label={collapsed?t("展开 TodoList"):t("收起 TodoList")} aria-expanded={!collapsed} onClick={()=>onCollapse(!collapsed)}><ChevronDown size={15}/></button></header>
     <div className="inbox-content" aria-hidden={collapsed} inert={collapsed}><div className="inbox-sortbar"><ArrowUpDown size={13}/><label><span>{t("排序")}</span><select tabIndex={collapsed?-1:0} value={sort} onChange={event=>onSortChange(event.target.value as InboxSort)}><option value="manual">{t("原顺序")}</option><option value="urgency">{t("按紧急程度")}</option><option value="date">{t("按日期早晚")}</option></select></label></div><div className="inbox-items" onDoubleClick={event=>{if(!(event.target as Element).closest("[data-inbox-item],button,input,select"))start();}}>
       {!items.length&&!draft&&<p className="inbox-empty">{t("先记下来，再拖到时间表安排。")}</p>}
       <ul>{visible.map(item=>{if(item.kind==="numbered")number++;const overdue=isInboxItemOverdue(item,today),timeTone=inboxTimeTone(item,today);return <li key={item.id} data-inbox-item data-done={item.done} data-overdue={overdue} data-time-tone={timeTone} data-urgency={item.urgency}>
@@ -61,7 +77,7 @@ export function InboxPanel({items,defaultKind,sort,collapsed,title,size,complete
           {item.kind==="checklist"?<input type="checkbox" aria-label={t("完成条目：{0}",t(item.text))} checked={item.done} onChange={event=>onChange(items.map(entry=>entry.id===item.id?{...entry,done:event.target.checked}:entry))}/>:<span className="inbox-marker">{item.kind==="numbered"?`${number}.`:"•"}</span>}
           <button className="inbox-text" onDoubleClick={()=>setDraft({id:item.id,text:`${"!".repeat(inboxUrgencyCount(item.urgency))}${inboxUrgencyCount(item.urgency)?" ":""}${item.text}`,kind:item.kind})}>{t(item.text)}</button>
           <button className="inbox-delete" data-confirm={pendingDelete===item.id} aria-label={pendingDelete===item.id?t("再次点击确认删除"):t("删除条目：{0}",t(item.text))} title={pendingDelete===item.id?t("再次点击确认删除"):undefined} onClick={()=>requestDelete(item)}><X size={14}/></button>
-          {item.date?<time className="inbox-date" dateTime={item.date} title={item.endDate&&item.endDate!==item.date?`${item.date} — ${item.endDate}`:item.date}>{item.date.slice(5)}{item.endDate&&item.endDate!==item.date?`–${item.endDate.slice(5)}`:""}</time>:null}
+          {item.date?<time className="inbox-date" dateTime={item.date} title={item.endDate&&item.endDate!==item.date?`${item.date} – ${item.endDate}`:item.date}>{formatInboxDateRange(item.date,item.endDate)}</time>:null}
           {(item.unclassified||!item.taskId)&&<Tooltip><TooltipTrigger asChild><span className="inbox-unscheduled" role="img" tabIndex={0} aria-label={t("未分配")}><AlertTriangle size={14}/></span></TooltipTrigger><TooltipContent>{t("未分配：尚未安排到具体日期。")}</TooltipContent></Tooltip>}</>}
       </li>;})}</ul>
       {draft&&!draft.id&&editor}

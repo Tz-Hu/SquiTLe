@@ -49,6 +49,30 @@ export function sortInboxItems(items:InboxItem[],sort:InboxSort):InboxItem[]{
   }).map(entry=>entry.item);
 }
 export const isInboxItemOverdue=(item:InboxItem,today:string)=>!item.done&&!!item.date&&(item.endDate??item.date)<today;
+const formatMonthDay=(isoDate:string)=>`${isoDate.slice(5,7)}/${isoDate.slice(8,10)}`;
+export function formatInboxDateRange(date?:string,endDate?:string):string{
+  if(!date)return "";
+  const start=formatMonthDay(date);
+  return endDate&&endDate!==date?`${start} – ${formatMonthDay(endDate)}`:start;
+}
+export type InboxGlassLevel = 0 | 50 | 100 | 150;
+export const INBOX_GLASS_LEVELS: readonly InboxGlassLevel[] = [0, 50, 100, 150];
+export const DEFAULT_INBOX_GLASS: InboxGlassLevel = 100;
+export function clampInboxGlass(value:unknown,fallback:InboxGlassLevel=DEFAULT_INBOX_GLASS):InboxGlassLevel{
+  const parsed=typeof value==="number"?value:typeof value==="string"&&value.trim()!==""?Number(value):Number.NaN;
+  if(!Number.isFinite(parsed))return fallback;
+  if(parsed<25)return 0;
+  if(parsed<75)return 50;
+  if(parsed<125)return 100;
+  return 150;
+}
+export function inboxGlassStyle(strength:number){
+  const level=clampInboxGlass(strength);
+  if(level===0)return {enabled:false,alphaLight:100,alphaDark:100,blurPx:0,saturate:1};
+  if(level===50)return {enabled:true,alphaLight:64,alphaDark:61,blurPx:14,saturate:1.5};
+  if(level===100)return {enabled:true,alphaLight:38,alphaDark:34,blurPx:24,saturate:1.9};
+  return {enabled:true,alphaLight:14,alphaDark:12,blurPx:34,saturate:2.3};
+}
 const epochDay=(date:string)=>Math.floor(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7))-1,Number(date.slice(8,10)))/86400000);
 export function inboxTimeTone(item:InboxItem,today:string):InboxTimeTone{
   if(item.done||item.status==="已完成"||!item.date)return "normal";

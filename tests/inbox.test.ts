@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {extractInboxUrgency,inboxTimeTone,isInboxItemOverdue,parseInboxInput,restoreInbox,sortInboxItems,type InboxItem} from '../lib/domain/inbox.ts';
+import {clampInboxGlass,DEFAULT_INBOX_GLASS,extractInboxUrgency,formatInboxDateRange,inboxGlassStyle,inboxTimeTone,isInboxItemOverdue,parseInboxInput,restoreInbox,sortInboxItems,type InboxItem} from '../lib/domain/inbox.ts';
 import {historyOf,commit,undo} from '../lib/domain/history.ts';
 test('inbox prefixes detect format without changing ordinary text',()=>{
   for(const [text,kind] of [['1. ','numbered'],['3. ','numbered'],['12. ','numbered'],['- ','bullet'],['[] ','checklist'],['【】 ','checklist']] as const)assert.deepEqual(parseInboxInput(text+'研究','bullet'),{text:'研究',kind});
@@ -44,4 +44,26 @@ test('TodoList time colors use status and inclusive remaining schedule percentag
   assert.equal(inboxTimeTone({...base,status:'进行中'},'2026-09-09'),'red');
   assert.equal(inboxTimeTone({...base,status:'已完成',done:true},'2026-09-11'),'normal');
   assert.equal(isInboxItemOverdue(base,'2026-09-06'),false);
+});
+test('TodoList date ranges format with slashes and spaced en-dash',()=>{
+  assert.equal(formatInboxDateRange(),'');
+  assert.equal(formatInboxDateRange('2026-12-07'),'12/07');
+  assert.equal(formatInboxDateRange('2026-12-07','2026-12-07'),'12/07');
+  assert.equal(formatInboxDateRange('2026-12-07','2026-12-16'),'12/07 – 12/16');
+});
+test('TodoList frosted glass strength snaps to 4 preset levels and maps to CSS parameters',()=>{
+  assert.equal(DEFAULT_INBOX_GLASS,100);
+  assert.equal(clampInboxGlass(undefined),DEFAULT_INBOX_GLASS);
+  assert.equal(clampInboxGlass(-20),0);
+  assert.equal(clampInboxGlass(24),0);
+  assert.equal(clampInboxGlass(25),50);
+  assert.equal(clampInboxGlass(42.6),50);
+  assert.equal(clampInboxGlass(75),100);
+  assert.equal(clampInboxGlass(80),100);
+  assert.equal(clampInboxGlass(125),150);
+  assert.equal(clampInboxGlass(200),150);
+  assert.deepEqual(inboxGlassStyle(0),{enabled:false,alphaLight:100,alphaDark:100,blurPx:0,saturate:1});
+  assert.deepEqual(inboxGlassStyle(50),{enabled:true,alphaLight:64,alphaDark:61,blurPx:14,saturate:1.5});
+  assert.deepEqual(inboxGlassStyle(100),{enabled:true,alphaLight:38,alphaDark:34,blurPx:24,saturate:1.9});
+  assert.deepEqual(inboxGlassStyle(150),{enabled:true,alphaLight:14,alphaDark:12,blurPx:34,saturate:2.3});
 });

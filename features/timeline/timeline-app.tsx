@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
@@ -37,9 +37,11 @@ import { ExpandingTaskLabel } from "@/features/timeline/expanding-task-label";
 import {builtInColorPresets,nextCustomPresetName,restoreCustomColorPresets,type ColorPreset} from "@/lib/presentation/color-presets";
 
 import { AnnouncementsPopover } from "./announcements-popover";
+import {RepeatFields} from "./repeat-fields";
+import {frequencyLabels, occurrencesInRange, changeOccurrence, dayDifference, calendarShift, type Occurrence, type OccurrenceScope} from "@/lib/domain/recurrence";
 import {DailyAgenda} from "@/features/inbox/daily-agenda";
 import {InboxPanel} from "@/features/inbox/inbox-panel";
-import {restoreInbox,inboxKinds,type InboxItem,type InboxKind,type InboxSort} from "@/lib/domain/inbox";
+import {clampInboxGlass,DEFAULT_INBOX_GLASS,restoreInbox,inboxKinds,type InboxGlassLevel,type InboxItem,type InboxKind,type InboxSort} from "@/lib/domain/inbox";
 import {projectTasksToTodo,reconcileTodoList} from "@/lib/domain/todo-projection";
 import {Tooltip,TooltipProvider,TooltipTrigger,TooltipContent} from "@/components/ui/tooltip";
 import {advanceScheduleDocument,backupFilename, createBackup, CURRENT_DATA_VERSION, loadScheduleDocument, parseBackup, type PersistedState,type ScheduleDocument} from "@/lib/persistence/persistence";
@@ -60,6 +62,8 @@ import {copyTaskSnapshot,parseTaskClipboard,taskFromClipboard,TASK_CLIPBOARD_STO
 import {routeAroundTasks,smoothRoute,type Point} from "@/features/timeline/dependency-routing";
 import {buildProjectRows,trackTaskForRow} from "./visible-rows";
 import {duration,emptyTask,initialEdges,initialProjects,initialTasks,iso,nextProjectColor,portDate,statusForRange,type PasteAnchor,type Project,type RenderedConnection,type Schedule,type VisibleRow} from "@/features/timeline/model";
+
+const occurrenceKey = (seriesId: string, slot: string) => seriesId + "@" + slot;
 
 function DetailSummary({ label, addLabel, preview }: { label: string; addLabel: string; preview?: string }) {
   return preview?.trim() ? (
@@ -98,7 +102,7 @@ type PersonalDefaults=Partial<{
   timeline:{todayMarkerStyle:TodayMarkerStyle;weekStart:0|1;dayWidth:number;timelineRowHeight:number;weekends:boolean;weekBoundaries:boolean};
   tasks:{defaultDays:number;defaultTaskType:TaskType;allowTaskOverlap:boolean;completedMode:"fade"|"normal"|"hide";barHeight:number;barRadius:number;barFill:number;completedOpacity:number};
   links:{handleGap:number;handleWidth:number;autoConnectionSides:boolean;lineOpacity:number;edgeLevel:EdgeLevel;arrowLevel:ArrowLevel;arrowShape:ArrowShape};
-  inbox:{inboxKind:InboxKind;inboxCompleted:"show"|"hide"};
+  inbox:{inboxKind:InboxKind;inboxCompleted:"show"|"hide";inboxGlass?:InboxGlassLevel};
   appearance:{theme:"light"|"dark"|"system";primaryColor:string;collapsedProjectColor:string;collapsedOpacity:number;colors:Record<string,string>;tablePalettes:TablePalettes};
 }>;
 const nearestPreset=(value:number,options:readonly number[])=>options.reduce((nearest,option)=>Math.abs(option-value)<Math.abs(nearest-value)?option:nearest,options[0]);
@@ -136,6 +140,7 @@ function TimelineWorkspace() {
   const archivedTasks = useMemo(() => tasks.filter(task => task.archivedAt)
     .sort((a,b) => b.archivedAt!.localeCompare(a.archivedAt!)), [tasks]);
   const [archiveOpen, setArchiveOpen] = useState<"project"|"track"|"task"|null>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [archiveUndo, setArchiveUndo] = useState<{timelineId:string; kind:"project"|"track"; id:string; name:string} | null>(null);
   useEffect(() => {
     if (!archiveUndo) return;
@@ -162,8 +167,8 @@ function TimelineWorkspace() {
   const suppressPanClick = useRef(false);
   const [panning,setPanning] = useState(false);
   const [viewportWidth,setViewportWidth] = useState(1400);
-  const [taskColumnWidth,setTaskColumnWidth]=useState(()=>{if(typeof window==="undefined")return TASK_COLUMN_DEFAULT;const saved=Number(localStorage.getItem(TASK_COLUMN_WIDTH_KEY));return Number.isFinite(saved)?Math.max(TASK_COLUMN_MIN,Math.min(TASK_COLUMN_MAX,saved)):TASK_COLUMN_DEFAULT;});
-  const taskColumnWidthRef=useRef(taskColumnWidth);
+  const [taskColumnWidth,setTaskColumnWidth]=useState(()=>{if(typeof window==="undefined")return TASK_COLUMN_DEFAULT;const raw=localStorage.getItem(TASK_COLUMN_WIDTH_KEY);const saved=raw===null||raw.trim()===""?NaN:Number(raw);return Number.isFinite(saved)?Math.max(TASK_COLUMN_MIN,Math.min(TASK_COLUMN_MAX,saved)):TASK_COLUMN_DEFAULT;});
+  const displayedTaskColumnWidth=clampTaskColumnWidth(taskColumnWidth,viewportWidth);
   const taskColumnDrag=useRef<{pointerId:number;startX:number;startWidth:number}|null>(null);
   const [ready, setReady] = useState(false);
   const [timelines,setTimelines]=useState<TimelineEntry[]>([]);
@@ -184,6 +189,11 @@ function TimelineWorkspace() {
   const [scrollOffset,setScrollOffset]=useState(0);
   const [creationMonth,setCreationMonth]=useState<string|null>(null);
   const [endingMonth,setEndingMonth]=useState("");
+  const explicitEndDate = useRef(false);
+  const [pendingOccurrenceDelete, setPendingOccurrenceDelete] = useState<{
+    seriesId: string; slot: string; title: string; startTodoUndo?: () => void;
+  } | null>(null);
+  const [occurrenceEdit, setOccurrenceEdit] = useState<{seriesId: string; slot: string; scope: OccurrenceScope} | null>(null);
   const [editing, setEditing] = useState<Task | null>(null);
   const [editingEdges, setEditingEdges] = useState<Dependency[]>([]);
   const [newTaskOutput,setNewTaskOutput]=useState("");
@@ -272,11 +282,11 @@ function TimelineWorkspace() {
   const moveSettingsNavResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(settingsNavDrag.current?.pointerId!==event.pointerId)return;resizeSettingsNav(event.clientX);};
   const endSettingsNavResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(settingsNavDrag.current?.pointerId!==event.pointerId)return;settingsNavDrag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);};
   const keySettingsNavResize=(event:React.KeyboardEvent<HTMLButtonElement>)=>{const layout=settingsLayoutRef.current;if(!layout)return;let next=settingsNavWidth;if(event.key==="ArrowLeft")next-=8;else if(event.key==="ArrowRight")next+=8;else if(event.key==="Home")next=SETTINGS_NAV_MIN;else if(event.key==="End")next=SETTINGS_NAV_MAX;else return;event.preventDefault();rememberSettingsNavWidth(next,layout.getBoundingClientRect().width);};
-  const rememberTaskColumnWidth=useCallback((width:number,availableWidth=viewport.current?.clientWidth??viewportWidth)=>{const next=clampTaskColumnWidth(width,availableWidth);taskColumnWidthRef.current=next;setTaskColumnWidth(next);try{localStorage.setItem(TASK_COLUMN_WIDTH_KEY,String(next));}catch{}return next;},[viewportWidth]);
-  const startTaskColumnResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(event.button!==0||!event.isPrimary)return;event.preventDefault();event.stopPropagation();taskColumnDrag.current={pointerId:event.pointerId,startX:event.clientX,startWidth:taskColumnWidthRef.current};event.currentTarget.setPointerCapture(event.pointerId);};
+  const rememberTaskColumnWidth=useCallback((width:number,availableWidth=viewport.current?.clientWidth??viewportWidth)=>{const next=clampTaskColumnWidth(width,availableWidth);setTaskColumnWidth(next);try{localStorage.setItem(TASK_COLUMN_WIDTH_KEY,String(next));}catch{}return next;},[viewportWidth]);
+  const startTaskColumnResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(event.button!==0||!event.isPrimary)return;event.preventDefault();event.stopPropagation();taskColumnDrag.current={pointerId:event.pointerId,startX:event.clientX,startWidth:displayedTaskColumnWidth};event.currentTarget.setPointerCapture(event.pointerId);};
   const moveTaskColumnResize=(event:React.PointerEvent<HTMLButtonElement>)=>{const active=taskColumnDrag.current;if(!active||active.pointerId!==event.pointerId)return;event.preventDefault();rememberTaskColumnWidth(active.startWidth+event.clientX-active.startX);};
   const endTaskColumnResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(taskColumnDrag.current?.pointerId!==event.pointerId)return;taskColumnDrag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);};
-  const keyTaskColumnResize=(event:React.KeyboardEvent<HTMLButtonElement>)=>{let next=taskColumnWidth;if(event.key==="ArrowLeft")next-=8;else if(event.key==="ArrowRight")next+=8;else if(event.key==="Home")next=TASK_COLUMN_MIN;else if(event.key==="End")next=TASK_COLUMN_MAX;else return;event.preventDefault();rememberTaskColumnWidth(next);};
+  const keyTaskColumnResize=(event:React.KeyboardEvent<HTMLButtonElement>)=>{let next=displayedTaskColumnWidth;if(event.key==="ArrowLeft")next-=8;else if(event.key==="ArrowRight")next+=8;else if(event.key==="Home")next=TASK_COLUMN_MIN;else if(event.key==="End")next=TASK_COLUMN_MAX;else return;event.preventDefault();rememberTaskColumnWidth(next);};
   const sidePresentation=(active:boolean,width:number)=>({
     className:active?"side-editor":undefined,
     style:active?{top:panelTop,left:16,translate:"none",transform:"none",width,maxWidth:"calc(100vw - 32px)",maxHeight:`calc(100dvh - ${panelTop+16}px)`}:undefined,
@@ -302,6 +312,7 @@ function TimelineWorkspace() {
   const [completedMode,setCompletedMode]=useState<"fade"|"normal"|"hide">("fade");
   const [insertionDelay,setInsertionDelay]=useState(300);
   const [inboxCompleted,setInboxCompleted]=useState<"show"|"hide">("show");
+  const [inboxGlass,setInboxGlass]=useState<InboxGlassLevel>(DEFAULT_INBOX_GLASS);
   const [inboxSize,setInboxSize]=useState({width:320,height:280});
   const {top:barTop,bottom:barBottom}=taskBounds(appearance.barHeight,timelineRowHeight);
   const {top:summaryBarTop,bottom:summaryBarBottom,height:summaryBarHeight}=collapsedSummaryBounds(appearance.barHeight);
@@ -348,7 +359,7 @@ function TimelineWorkspace() {
   const [inboxCollapsed,setInboxCollapsed]=useState(false);
   const [inboxDragging,setInboxDragging]=useState<string|null>(null);
   const [inboxDrop,setInboxDrop]=useState<{left:number;top:number;height:number}|null>(null);
-  const todoDeleteBackup=useRef<null|{kind:"inbox";item:InboxItem;index:number}|{kind:"task";task:Task;track?:TaskTrack;index:number;edges:Dependency[]}>(null);
+  const todoDeleteBackup=useRef<null|{kind:"occurrence";seriesId:string;slot:string;scope:OccurrenceScope;rule:NonNullable<Task["recurrence"]>}|{kind:"inbox";item:InboxItem;index:number}|{kind:"task";task:Task;track?:TaskTrack;index:number;edges:Dependency[]}>(null);
 
   const [hoveredTask, setHoveredTask] = useState<string | null>(null);
   const [taskExpansionScales,setTaskExpansionScales]=useState<Record<string,number>>({});
@@ -465,6 +476,7 @@ function TimelineWorkspace() {
         if(["fade","normal","hide"].includes(state.completedMode))setCompletedMode(state.completedMode);
         if(Number.isFinite(state.insertionDelay))setInsertionDelay(nearestPreset(state.insertionDelay,[150,300,600]));
         if(state.inboxCompleted==="show"||state.inboxCompleted==="hide")setInboxCompleted(state.inboxCompleted);
+        if(state.inboxGlass!==undefined)setInboxGlass(clampInboxGlass(state.inboxGlass));
         {const width=storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),620,1040)??storedSettingsWidth(state.settingsWidth,620,1040);if(width!==undefined)rememberSettingsWidth(width);}
         const savedSize=state.inboxSize as {width?:number;height?:number}|undefined;
         if(Number.isFinite(savedSize?.width)&&Number.isFinite(savedSize?.height))setInboxSize({width:Math.max(260,Math.min(720,savedSize!.width!)),height:Math.max(160,Math.min(720,savedSize!.height!))});
@@ -546,7 +558,7 @@ function TimelineWorkspace() {
     arrowShape, todayMarkerStyle, personalDefaults, theme, primaryColor, collapsedProjectColor,
     tablePalettes, paletteVersion:2, categoryColors:colors, customColorPresets, appearance,
     editorMode, timelineRowHeight, dayWidth, weekStart, defaultTaskType, hoverSpeed,
-    taskHoverHints, completedMode, insertionDelay, inboxCompleted, inboxSize,
+    taskHoverHints, completedMode, insertionDelay, inboxCompleted, inboxGlass, inboxSize,
   }), [
     projects, tasks, edges, tracks, inbox, inboxKind, inboxSort, inboxCollapsed,
     collapsedProjects, collapsedTracks, defaultDays, allowTaskOverlap, autoConnectionSides,
@@ -554,7 +566,7 @@ function TimelineWorkspace() {
     personalDefaults, theme, primaryColor, collapsedProjectColor, tablePalettes, colors,
     customColorPresets, appearance, editorMode, timelineRowHeight, dayWidth, weekStart,
     defaultTaskType, hoverSpeed, taskHoverHints, completedMode, insertionDelay, inboxCompleted,
-    inboxSize,
+    inboxGlass, inboxSize,
   ]);
   const stateFingerprint = useMemo(() => JSON.stringify(persistedState), [persistedState]);
   useLayoutEffect(() => { renderedSyncState.current = stateFingerprint; }, [stateFingerprint]);
@@ -828,21 +840,32 @@ function TimelineWorkspace() {
     const element = viewport.current; if (!element) return;
     const measure = () => {
       const width=element.clientWidth;
-      setViewportWidth(width);
-      const next=clampTaskColumnWidth(taskColumnWidthRef.current,width);
-      if(next!==taskColumnWidthRef.current){taskColumnWidthRef.current=next;setTaskColumnWidth(next);try{localStorage.setItem(TASK_COLUMN_WIDTH_KEY,String(next));}catch{}}
+      if(width>0)setViewportWidth(width);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element); return () => observer.disconnect();
   }, []);
-  const frozenWidth=PROJECT_COLUMN_WIDTH+taskColumnWidth;
+  const frozenWidth=PROJECT_COLUMN_WIDTH+displayedTaskColumnWidth;
   const cellWidth = zoom === "day" ? dayWidth : zoom==="week"?dayWidth*82/54:dayWidth/9;
   const stepDays = zoom === "week" ? 7 : 1;
   const cellCount = Math.max(zoom === "day" ? 35 : 26, Math.ceil(viewportWidth/cellWidth)+14);
   const dates = useMemo(() => Array.from({ length: cellCount }, (_, i) => addDays(anchor, i * stepDays)), [anchor, cellCount, stepDays]);
   const calendarDays=useMemo(()=>Array.from({length:cellCount*stepDays},(_,i)=>addDays(anchor,i)),[anchor,cellCount,stepDays]);
   const agendaDates = useMemo(() => calendarDays.map(iso), [calendarDays]);
+  const visibleOccurrences = useMemo(() => new Map(activeTasks.filter(task=>task.recurrence).map(task=>
+    [task.id, occurrencesInRange(task, agendaDates[0], agendaDates[agendaDates.length - 1])] as const)), [activeTasks, agendaDates]);
+  const occurrenceLookup = useMemo(() => {
+    const map = new Map<string,{seriesId:string; occurrence:Occurrence}>();
+    for(const [seriesId,items] of visibleOccurrences) for(const occurrence of items) {
+      map.set(occurrenceKey(seriesId,occurrence.scheduled),{seriesId,occurrence});
+    }
+    return map;
+  }, [visibleOccurrences]);
+  const agendaTasks = useMemo(() => activeTasks.flatMap(task => {
+    const occurrences = visibleOccurrences.get(task.id);
+    return occurrences ? occurrences.map(({scheduled,task: item})=>({...item,id:occurrenceKey(task.id,scheduled),rowId:rowId(task)})) : [task];
+  }), [activeTasks, visibleOccurrences]);
   const monthGroups = useMemo(() => calendarDays.reduce<Array<{ key: string; date: Date; count: number }>>((groups, date) => {
     const key = format(date, "yyyy-MM");
     const current = groups[groups.length - 1];
@@ -855,11 +878,16 @@ function TimelineWorkspace() {
   const trackFor=(task:Task)=>trackById.get(rowId(task))??{id:rowId(task),title:task.title,type:task.type};
   const displayedTasks=useMemo(()=>rowPreview ? visibleProjectTasks(rowPreview,projects,tracks) : activeTasks,[rowPreview,projects,tracks,activeTasks]);
   const projectGroups=useMemo(()=>displayedProjects.map(project=>{
-    const items=displayedTasks.filter(task=>task.projectIds.includes(project.id)&&(completedMode!=="hide"||task.status!=="已完成"||task.id===locatedTask)).sort((a,b)=>(a.order[project.id]??0)-(b.order[project.id]??0));
+    const items=displayedTasks.filter(task=>task.projectIds.includes(project.id)&&(completedMode!=="hide"||task.recurrence||task.status!=="已完成"||task.id===locatedTask)).sort((a,b)=>(a.order[project.id]??0)-(b.order[project.id]??0));
     const groups=new Map<string,Task[]>();for(const task of items){const id=rowId(task);groups.set(id,[...(groups.get(id)??[]),task]);}
     return {project,tasks:items,rows:[...groups.values()]};
   }),[displayedProjects,displayedTasks,completedMode,locatedTask]);
-  const baseRows=useMemo(()=>projectGroups.flatMap(group=>buildProjectRows(group,collapsedProjects.has(group.project.id),collapsedTracks)),[projectGroups,collapsedProjects,collapsedTracks]);
+  const baseRows=useMemo(()=>projectGroups.flatMap(group=>{
+    const rows=buildProjectRows(group,collapsedProjects.has(group.project.id),collapsedTracks);
+    return rows.map(row=>row.kind==="summary" ? {...row,tasks:row.tasks.flatMap(task=>task.recurrence
+      ? (visibleOccurrences.get(task.id)??[]).map(item=>item.task).filter(item=>item.status!=="已完成")
+      : [task])} : row);
+  }),[projectGroups,collapsedProjects,collapsedTracks,visibleOccurrences]);
   const visibleRows=useMemo<VisibleRow[]>(()=>{
     if(!insertion||insertion.phase==="pending")return baseRows;
     const index=baseRows.findIndex(row=>row.project.id===insertion.projectId&&(insertion.before?trackTaskForRow(row)?.id===insertion.before:row.kind==="add"));
@@ -1072,12 +1100,27 @@ function TimelineWorkspace() {
     if (!editing || !editing.start || !editing.end) { setEditError("请填写事项名称和起止日期。"); return; }
     const outputs=taskOutputs(editing).map(output=>({...output,text:output.text.trim()}));
     const normalized = { ...editing, outputs, title: editing.title.trim() || t("未命名"), end: editing.end < editing.start ? editing.start : editing.end };
+    if (normalized.recurrence?.until && normalized.recurrence.until < normalized.start && occurrenceEdit?.scope !== "single") {
+      setEditError("结束重复日期应在开始日期当天或之后。"); return;
+    }
+    if (occurrenceEdit && occurrenceEdit.seriesId === normalized.id) {
+      const series = tasks.find(task=>task.id===normalized.id);
+      if (!series?.recurrence) { setEditing(null); return; }
+      const replacement = changeOccurrence(series, occurrenceEdit.slot, occurrenceEdit.scope, normalized, createLocalId());
+      if (replacement.length===1 && replacement[0]===series) { setEditing(null); setEditingEdges([]); setEditError(""); return; }
+      if (!allowTaskOverlap && replacement.some(part=>!canPlaceItem([...tasks.filter(item=>item.id!==series.id),...replacement],part.id,false))) {
+        setEditError("该事项与同轨道中的其他事项时间重叠。"); return;
+      }
+      changeSchedule(current=>({...current,tasks:current.tasks.flatMap(item=>item.id===series.id ? replacement : [item])}));
+      if (replacement.length === 1 && !replacement[0].recurrence) setSelectedTask(replacement[0].id);
+      setEditing(null); setEditingEdges([]); setEditError(""); return;
+    }
     const allEdges = pruneDependencyOutputs([...edges.filter(edge => edge.source.taskId !== editing.id && edge.target.taskId !== editing.id), ...editingEdges],editing.id,outputs);
     if (hasCycle(allEdges)) { setEditError("这些关系会形成循环依赖，请调整前置或后接任务。"); return; }
     const previous=tasks.find(task=>task.id===normalized.id);
     const nextTasks=previous?tasks.map(task=>task.id===normalized.id?normalized:task):[...tasks,normalized];
     const placementChanged=!previous||previous.start!==normalized.start||previous.end!==normalized.end||rowId(previous)!==rowId(normalized)||JSON.stringify(previous.projectIds)!==JSON.stringify(normalized.projectIds);
-    if(placementChanged&&!canPlaceItem(nextTasks,normalized.id,allowTaskOverlap)){setEditError("该事项与同轨道中的其他事项时间重叠。");return;}
+    if((placementChanged||!!normalized.recurrence)&&!canPlaceItem(nextTasks,normalized.id,allowTaskOverlap)){setEditError("该事项与同轨道中的其他事项时间重叠。");return;}
     changeSchedule(current => ({ ...current, tasks: nextTasks, edges: allEdges }));
     setEditing(null); setEditingEdges([]); setNewTaskOutput(""); setEditError("");
   };
@@ -1219,16 +1262,51 @@ function TimelineWorkspace() {
     setResize(null);
   };
   const cancelTaskResize=()=>{if(resizeFrame.current!==null){cancelAnimationFrame(resizeFrame.current);resizeFrame.current=null;}pendingResizePointer.current=null;setResize(null);};
-  const selectTask = (event: React.MouseEvent, task: Task) => {
+  const selectTask = (event: React.MouseEvent, id: string) => {
     event.stopPropagation();
-    if (suppressEdit.current === task.id || rowDrag || drag?.moved || resize?.moved) return;
-    setSelectedTask(task.id); setSelectedEdge(null);setPasteAnchor(null);
+    if (suppressEdit.current === id || rowDrag || drag?.moved || resize?.moved) return;
+    setSelectedTask(id); setSelectedEdge(null);setPasteAnchor(null);
   };
+  const removeOccurrence = useCallback((seriesId: string, slot: string, scope: OccurrenceScope) => {
+    changeSchedule(current => {
+      const series = current.tasks.find(task => task.id === seriesId);
+      if (!series?.recurrence) return current;
+      const remaining = changeOccurrence(series, slot, scope, null, "");
+      return {...current,
+        tasks: current.tasks.flatMap(task => task.id === seriesId ? remaining : [task]),
+        edges: remaining.length ? current.edges : current.edges.filter(edge => edge.source.taskId !== seriesId && edge.target.taskId !== seriesId),
+      };
+    });
+    setSelectedTask(null); setHoveredTask(null);
+  }, [changeSchedule]);
   const deleteTask = useCallback((id: string) => {
-    changeSchedule(current => ({ ...current, tasks: current.tasks.filter(task => task.id !== id), edges: current.edges.filter(edge => edge.source.taskId !== id && edge.target.taskId !== id) }));
+    changeSchedule(current => ({...current, tasks: current.tasks.filter(task => task.id !== id),
+      edges: current.edges.filter(edge => edge.source.taskId !== id && edge.target.taskId !== id)}));
     setSelectedTask(null); setHoveredTask(null);
     setNotice("事项及其关系已删除。Ctrl+Z 可撤销。");
   }, [changeSchedule]);
+  const requestOccurrenceDelete = useCallback((id: string, startTodoUndo?: () => void) => {
+    const entry = occurrenceLookup.get(id);
+    if (!entry) return false;
+    setPendingOccurrenceDelete({seriesId: entry.seriesId, slot: entry.occurrence.scheduled, title: entry.occurrence.task.title, startTodoUndo});
+    return true;
+  }, [occurrenceLookup, setPendingOccurrenceDelete]);
+  const confirmOccurrenceDelete = (scope: OccurrenceScope) => {
+    if (!pendingOccurrenceDelete) return;
+    const {seriesId, slot, startTodoUndo} = pendingOccurrenceDelete;
+    const index = tasks.findIndex(task => task.id === seriesId);
+    const series = tasks[index];
+    if (!series?.recurrence) return;
+    if (startTodoUndo) {
+      todoDeleteBackup.current = scope === "future" && slot === series.start
+        ? {kind:"task",task:series,index,track:trackById.get(rowId(series)),edges:edges.filter(edge=>edge.source.taskId===seriesId||edge.target.taskId===seriesId)}
+        : {kind:"occurrence",seriesId,slot,scope,rule:series.recurrence};
+      startTodoUndo();
+    }
+    removeOccurrence(seriesId, slot, scope);
+    setEditing(null); setEditingEdges([]);
+    setNotice(scope === "single" ? "已删除本次。Ctrl+Z 可撤销。" : "已删除本次及以后。Ctrl+Z 可撤销。");
+  };
   const taskClipboardRef=useRef<TaskClipboardPayload|null>(null);
   const rememberTaskClipboard=useCallback((payload:TaskClipboardPayload|null)=>{
     taskClipboardRef.current=payload;
@@ -1242,21 +1320,25 @@ function TimelineWorkspace() {
     return payload;
   },[]);
   const copySelectedTask=useCallback((kind:"copy"|"cut")=>{
-    const task=tasks.find(item=>item.id===selectedTask);if(!task)return;
+    const occurrence=selectedTask ? occurrenceLookup.get(selectedTask)?.occurrence : undefined;
+    const task=occurrence ? {...occurrence.task,id:createLocalId(),recurrence:undefined,rowId:rowId(occurrence.task)} : tasks.find(item=>item.id===selectedTask);
+    if(!task || !selectedTask)return;
     rememberTaskClipboard({version:1,kind,sourceDocumentId:activeTimelineId,task:copyTaskSnapshot(task),edges:kind==="cut"?edges.filter(edge=>edge.source.taskId===task.id||edge.target.taskId===task.id).map(edge=>({...edge,source:{...edge.source},target:{...edge.target},outputIds:edge.outputIds?[...edge.outputIds]:undefined})):undefined});
     if(kind==="cut"){
-      deleteTask(task.id);
+      if (occurrence) removeOccurrence(occurrence.task.id, occurrence.scheduled, "single");
+      else deleteTask(selectedTask);
       setNotice(t("已剪切事项“{0}”，可切换 TimeLine 后粘贴。",t(task.title)));
     }else setNotice(t("已复制事项“{0}”。",t(task.title)));
-  },[activeTimelineId,deleteTask,edges,rememberTaskClipboard,selectedTask,t,tasks]);
+  },[activeTimelineId,deleteTask,removeOccurrence,edges,rememberTaskClipboard,selectedTask,t,tasks,occurrenceLookup]);
   const pasteTaskClipboard=useCallback(()=>{
     const payload=readTaskClipboard();
     if(!payload){setNotice("没有可粘贴的事项。");return;}
     const activeAnchor=pasteAnchor?.documentId===activeTimelineId&&activeProjects.some(project=>project.id===pasteAnchor.projectId)?pasteAnchor:null;
-    const selected=tasks.find(task=>task.id===selectedTask);
+    const selected=agendaTasks.find(task=>task.id===selectedTask)??tasks.find(task=>task.id===selectedTask);
     const projectId=activeAnchor?.projectId??selected?.projectIds.find(id=>activeProjects.some(project=>project.id===id))??payload.task.projectIds.find(id=>activeProjects.some(project=>project.id===id))??activeProjects[0]?.id;
     if(!projectId){setNotice("请先创建项目，再粘贴事项。");return;}
     const pasted=taskFromClipboard({payload,tasks,selectedTask:selected,anchor:activeAnchor?{start:activeAnchor.date,rowId:activeAnchor.rowId,order:activeAnchor.order}:undefined,projectId,currentDocumentId:activeTimelineId,allowOverlap:allowTaskOverlap,createId:createLocalId});
+    if(!canPlaceItem([...tasks,pasted],pasted.id,allowTaskOverlap)){setNotice("该事项与同轨道中的其他事项时间重叠。");return;}
     changeSchedule(current=>{
       const nextTasks=[...current.tasks,pasted];
       const taskIds=new Set(nextTasks.map(task=>task.id));
@@ -1266,11 +1348,11 @@ function TimelineWorkspace() {
     if(payload.kind==="cut")rememberTaskClipboard(null);
     setSelectedTask(pasted.id);setSelectedEdge(null);setHoveredTask(null);setPasteAnchor(null);
     setNotice(activeAnchor&&pasted.start!==activeAnchor.date?t("点击位置有重叠，已从 {0} 开始粘贴“{1}”。",pasted.start,t(pasted.title)):t("已粘贴事项“{0}”。",t(pasted.title)));
-  },[activeTimelineId,allowTaskOverlap,changeSchedule,pasteAnchor,activeProjects,readTaskClipboard,rememberTaskClipboard,selectedTask,t,tasks]);
+  },[activeTimelineId,allowTaskOverlap,changeSchedule,pasteAnchor,activeProjects,readTaskClipboard,rememberTaskClipboard,selectedTask,t,tasks,agendaTasks]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (event.defaultPrevented || event.isComposing || target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"],[role="listbox"]') || editing || newProjectOpen || settingsOpen || !ready) return;
+      if (event.defaultPrevented || event.isComposing || target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"],[role="listbox"]') || editing || pendingOccurrenceDelete || newProjectOpen || settingsOpen || !ready) return;
       if (drag || resize || rowDrag || pan.current || linkGesture.current) return;
       const key = event.key.toLowerCase();
       if(target?.closest(".inbox-panel")&&(key==="delete"||key==="backspace"))return;
@@ -1294,17 +1376,18 @@ function TimelineWorkspace() {
         event.preventDefault();
         if (!event.repeat) {
           if (selectedEdge) { changeSchedule(current=>({...current,edges:current.edges.filter(edge=>edge.id!==selectedEdge)})); setSelectedEdge(null); setNotice("连线已删除，Ctrl+Z 可恢复。"); }
-          else if (selectedTask) deleteTask(selectedTask);
+          else if (selectedTask && !requestOccurrenceDelete(selectedTask)) deleteTask(selectedTask);
         }
       } else if (key === "escape") { setSelectedTask(null); setSelectedEdge(null); setPasteAnchor(null);  }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedTask, selectedEdge, changeSchedule, deleteTask, copySelectedTask, pasteTaskClipboard, editing, newProjectOpen, settingsOpen, ready, drag, resize, rowDrag]);
-  const openTask = (task: Task, anchorElement: HTMLElement) => {
+  }, [selectedTask, selectedEdge, changeSchedule, deleteTask, requestOccurrenceDelete, pendingOccurrenceDelete, copySelectedTask, pasteTaskClipboard, editing, newProjectOpen, settingsOpen, ready, drag, resize, rowDrag]);
+  const openTask = (task: Task, anchorElement: HTMLElement, slot?: string) => {
     if (suppressEdit.current === task.id) { suppressEdit.current = null; return; }
+    setOccurrenceEdit(slot ? {seriesId:task.id, slot, scope:"single"} : null);
     setEditorAnchor(anchorElement);
-    setSelectedTask(task.id); setSelectedEdge(null);setCreationMonth(null);setDateErrors({});setCustomTypeOpen(false);setSettingsOpen(false);setNewProjectOpen(false);
+    setSelectedTask(slot ? occurrenceKey(task.id,slot) : task.id); setSelectedEdge(null);setCreationMonth(null);setDateErrors({});setCustomTypeOpen(false);setSettingsOpen(false);setNewProjectOpen(false);
     setEditing({ ...task, outputs:taskOutputs(task).map(output=>({...output})) });
     setNewTaskOutput("");
     setEditingEdges(edges.filter(edge => edge.source.taskId === task.id || edge.target.taskId === task.id)); setEditError("");
@@ -1352,6 +1435,8 @@ function TimelineWorkspace() {
   };
   const addTaskToProject = (projectId: string, editorOrigin: ReferenceType, start=iso(zoom==="month"?addDays(anchor,Math.floor(scrollOffset/cellWidth)):new Date()), targetRowId?:string, exact=false) => {
     setCollapsedProjects(current => { const next = new Set(current); next.delete(projectId); return next; });
+    explicitEndDate.current=false;
+    setOccurrenceEdit(null);
     setEditorAnchor(editorOrigin);
     if(targetRowId)expandTrack(targetRowId);
     setDateErrors({});setCustomTypeOpen(false);setSettingsOpen(false);setNewProjectOpen(false);
@@ -1752,12 +1837,33 @@ function TimelineWorkspace() {
     </div>;
   };
 
+  const taskBarInteractions = (task: Task, slot?: string) => ({
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) =>
+      selectTask(event, slot ? occurrenceKey(task.id, slot) : task.id),
+    onDoubleClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      openTask(task, event.currentTarget, slot);
+    },
+  });
+  const renderOccurrence = (series:Task, {scheduled,task}:Occurrence) => {
+    const key = occurrenceKey(series.id,scheduled);
+    if (completedMode==="hide" && task.status==="已完成" && locatedTask!==key) return null;
+    const pixelsPerDay = cellWidth / stepDays;
+    const left = dayDifference(agendaDates[0],task.start) * pixelsPerDay;
+    const width = taskBarWidth(dayDifference(task.start,task.end)+1,pixelsPerDay);
+    return <button type="button" key={key} aria-pressed={selectedTask===key} data-task-motion={key} data-occurrence={scheduled}
+      data-located={locatedTask===key||undefined} aria-label={t("{0}，{1}，{2}",task.title,t(frequencyLabels[series.recurrence!.frequency]),task.start)}
+      title={task.title+" · "+task.start+" · "+t(frequencyLabels[series.recurrence!.frequency])} className="task-body absolute cursor-pointer truncate px-1 text-left"
+      style={{left,width,top:barTop,height:appearance.barHeight,zIndex:20,"--task-color":colors[task.type]||fallbackColor,
+        opacity:task.status==="已完成"&&completedMode==="fade"?appearance.completedOpacity/100:1} as React.CSSProperties}
+      {...taskBarInteractions(task, scheduled)}>↻ {t(task.title)}</button>;
+  };
   const renderTask=(task:Task)=>{
     const g=displayGeometry(task);
     const activeDrag=drag?.id===task.id?drag:null;
     const color=colors[task.type]||fallbackColor;
     const taskStyle={"--task-color":color,left:g.left,top:barTop,width:g.width,height:appearance.barHeight,...highlight(task.id)} as React.CSSProperties;
-    if(g.placeholder&&!activeDrag)return <button data-task-motion={task.id} data-located={locatedTask===task.id||undefined} className="task-body absolute overflow-hidden" aria-label={t(g.placeholder==="future"?"{0}，晚于当前视图":"{0}，早于当前视图", t(task.title))} title={t(task.title)+" · "+task.start+"—"+task.end} aria-pressed={selectedTask===task.id} style={{...taskStyle,zIndex:task.milestone?45:20}} onClick={event=>selectTask(event,task)} onDoubleClick={event=>{event.stopPropagation();focusDate(new Date(task.start+"T00:00:00"));setSelectedTask(task.id);}} onMouseEnter={()=>setHoveredTask(task.id)} onMouseLeave={()=>setHoveredTask(null)}>{g.placeholder==="future"?"›":"‹"}</button>;
+    if(g.placeholder&&!activeDrag)return <button data-task-motion={task.id} data-located={locatedTask===task.id||undefined} className="task-body task-placeholder absolute overflow-hidden" aria-label={t(g.placeholder==="future"?"{0}，晚于当前视图":"{0}，早于当前视图", t(task.title))} title={t(task.title)+" · "+task.start+"—"+task.end} aria-pressed={selectedTask===task.id} style={{...taskStyle,zIndex:task.milestone?45:20}} onClick={event=>selectTask(event,task.id)} onDoubleClick={event=>{event.stopPropagation();focusDate(new Date(task.start+"T00:00:00"));setSelectedTask(task.id);}} onMouseEnter={()=>setHoveredTask(task.id)} onMouseLeave={()=>setHoveredTask(null)}>{g.placeholder==="future"?"›":"‹"}</button>;
     const milestoneSize=appearance.barHeight/Math.SQRT2;
     const pixelsPerDay=cellWidth/stepDays;
     const nodeWidth=Math.min(pixelsPerDay,Math.max(handleWidth,8));
@@ -1772,7 +1878,7 @@ function TimelineWorkspace() {
       <button data-task-motion={task.id} data-located={locatedTask===task.id||undefined} aria-label={t(task.title)} aria-pressed={selectedTask===task.id}
         onPointerDown={event=>startTaskDrag(event,task)} onPointerMove={event=>moveDrag(event,task)} onPointerUp={event=>finishDrag(event,task)}
         onPointerCancel={cancelTaskDrag} onMouseEnter={()=>setHoveredTask(task.id)} onMouseLeave={()=>setHoveredTask(null)}
-        onClick={event=>selectTask(event,task)} onDoubleClick={event=>openTask(task,event.currentTarget)}
+        {...taskBarInteractions(task)}
         className={`task-body absolute flex touch-none select-none items-center text-left ${task.milestone?"milestone justify-center rotate-45":g.width<=80?"px-[3px]":"px-2"} ${activeDrag?"cursor-grabbing":"cursor-grab"}`}
         style={{...taskStyle,scale:task.milestone&&expanding?1.3:1,...(task.milestone?{width:milestoneSize,height:milestoneSize,left:g.left+(g.width-milestoneSize)/2,top:(timelineRowHeight-milestoneSize)/2}:{}),translate:activeDrag?`0 ${dragOffset(task.id)}px`:undefined,zIndex:task.milestone?45:hoveredTask===task.id&&!linkPreview?40:20}}>
         {task.milestone ? <Diamond size={layoutTokens.arrowSize*2} className="-rotate-45"/> : <>
@@ -1833,13 +1939,19 @@ function TimelineWorkspace() {
       setArchiveUndo(null);
     }
   }
-  const todoItems=useMemo(()=>[...inbox,...projectTasksToTodo(activeTasks)],[inbox,activeTasks]);
+  const todoItems=useMemo(()=>[...inbox,...projectTasksToTodo(agendaTasks)],[inbox,agendaTasks]);
   const scheduleInbox=(date:string)=>{
     const id=inboxDragging;
     setInboxDrop(null);setInboxDragging(null);clearInsertion();
     if(!id)return;
     const item=todoItems.find(entry=>entry.id===id);if(!item)return;
-    if(item.taskId){
+    const entry=item.taskId && occurrenceLookup.get(item.taskId);
+    if(entry){
+      const moved=shiftTask(entry.occurrence.task,dayDifference(entry.occurrence.task.start,date));
+      const nextTasks=tasks.flatMap(task=>task.id===entry.seriesId ? changeOccurrence(task,entry.occurrence.scheduled,"single",moved,"") : [task]);
+      if(!canPlaceItem(nextTasks,entry.seriesId,allowTaskOverlap)){setNotice("该位置与其他事项重叠，已回到原位。");return;}
+      changeSchedule(current=>({...current,tasks:nextTasks}));
+    }else if(item.taskId){
       const nextTasks=tasks.map(task=>task.id!==item.taskId?task:shiftTask(task,differenceInCalendarDays(new Date(date+"T00:00:00"),new Date(task.start+"T00:00:00"))));
       if(!canPlaceItem(nextTasks,item.taskId,allowTaskOverlap)){setNotice("该位置与其他事项重叠，已回到原位。");return;}
       changeSchedule(current=>({...current,tasks:nextTasks}));
@@ -1849,10 +1961,14 @@ function TimelineWorkspace() {
   const placeTodoInTimeline=(id:string,date:string,target:{project:Project;task:Task}|null,slot:Insertion|null)=>{
     const item=todoItems.find(entry=>entry.id===id);if(!item)return;
     const projectId=slot?.projectId??target?.project.id;if(!projectId)return;
-    const taskId=item.taskId??item.id;
+    const entry=item.taskId && occurrenceLookup.get(item.taskId);
+    const taskId=entry ? createLocalId() : item.taskId??item.id;
     let nextTasks=tasks;
     let nextInbox=inbox;
-    if(item.taskId){
+    if(entry){
+      nextTasks=nextTasks.flatMap(task=>task.id===entry.seriesId ? changeOccurrence(task,entry.occurrence.scheduled,"single",null,"") : [task]);
+      nextTasks.push({...entry.occurrence.task,id:taskId,recurrence:undefined,start:date,end:date});
+    }else if(item.taskId){
       nextTasks=nextTasks.map(task=>task.id===item.taskId?{...task,start:date,end:date,status:statusForRange(date,date),urgency:item.urgency,todoKind:item.kind}:task);
     }else{
       const task:Task={id:taskId,title:item.text,projectIds:[projectId],order:{[projectId]:tasks.length},type:defaultTaskType,start:date,end:date,status:statusForRange(date,date),urgency:item.urgency,todoKind:item.kind};
@@ -1874,7 +1990,22 @@ function TimelineWorkspace() {
     else if(id)scheduleInbox(date);
     clearInsertion();
   };
-  const updateTodoItems=(items:InboxItem[])=>changeSchedule(current=>({...current,...reconcileTodoList(current.tasks,current.edges,items,iso(new Date()),new Set(visibleProjectTasks(current.tasks,current.projects,current.tracks).map(task=>task.id)))}));
+  const updateTodoItems=(items:InboxItem[])=>changeSchedule(current=>{
+    const editableIds=new Set(visibleProjectTasks(current.tasks,current.projects,current.tracks).filter(task=>!task.recurrence).map(task=>task.id));
+    const today=iso(new Date());
+    const next=reconcileTodoList(current.tasks,current.edges,items,today,editableIds);
+    const updates=new Map<string,Task>();
+    for(const item of items){
+      const entry=item.taskId && occurrenceLookup.get(item.taskId);
+      if(!entry)continue;
+      const task=entry.occurrence.task;
+      const status=item.done===(task.status==="已完成") ? task.status : item.done ? "已完成" : task.start>today ? "未开始" : "进行中";
+      if(task.title===item.text && task.status===status && (task.urgency??"none")===item.urgency && (task.todoKind??"checklist")===item.kind)continue;
+      const series=updates.get(entry.seriesId)??current.tasks.find(source=>source.id===entry.seriesId);
+      if(series)updates.set(series.id,changeOccurrence(series,entry.occurrence.scheduled,"single",{...task,title:item.text,status,urgency:item.urgency,todoKind:item.kind},"")[0]);
+    }
+    return {...current,...next,tasks:next.tasks.map(task=>updates.get(task.id)??task)};
+  });
   const deleteTodoItem=(item:InboxItem)=>{
     if(item.taskId){
       const index=tasks.findIndex(task=>task.id===item.taskId),task=tasks[index];if(!task)return;
@@ -1890,6 +2021,21 @@ function TimelineWorkspace() {
   const undoTodoDelete=()=>{
     const backup=todoDeleteBackup.current;if(!backup)return;todoDeleteBackup.current=null;
     changeSchedule(current=>{
+      if(backup.kind==="occurrence"){
+        return {...current,tasks:current.tasks.map(task=>{
+          if(task.id!==backup.seriesId || !task.recurrence)return task;
+          const exceptions={...task.recurrence.exceptions};
+          if(backup.scope==="future"){
+            if(task.recurrence.until!==calendarShift(backup.slot,-1))return task;
+            const restored=Object.entries(backup.rule.exceptions??{}).filter(([slot])=>slot>=backup.slot);
+            return {...task,recurrence:{...task.recurrence,until:backup.rule.until,exceptions:{...exceptions,...Object.fromEntries(restored)}}};
+          }
+          if(exceptions[backup.slot]!==null)return task;
+          const previous=backup.rule.exceptions?.[backup.slot];
+          if(previous===undefined)delete exceptions[backup.slot];else exceptions[backup.slot]=previous;
+          return {...task,recurrence:{...task.recurrence,exceptions}};
+        })};
+      }
       if(backup.kind==="inbox"){
         if(current.inbox.some(item=>item.id===backup.item.id))return current;
         const next=[...current.inbox];next.splice(Math.min(backup.index,next.length),0,backup.item);return {...current,inbox:next};
@@ -1948,11 +2094,11 @@ function TimelineWorkspace() {
     if(category==="timeline"){const d=personalDefaults.timeline;setTodayMarkerStyle(restoreTodayMarkerStyle(d?.todayMarkerStyle));setWeekStart(d?.weekStart??1);setDayWidth(nearestPreset(d?.dayWidth??54,[36,54,68,80]));setTimelineRowHeight(nearestPreset(d?.timelineRowHeight??64,[48,64,76,88]));setAppearance(current=>({...current,weekends:d?.weekends??true,weekBoundaries:d?.weekBoundaries??true}));}
     if(category==="tasks"){const d=personalDefaults.tasks;setDefaultDays(d?.defaultDays??4);setDefaultTaskType(d?.defaultTaskType&&colors[d.defaultTaskType]?d.defaultTaskType:fallbackType);setAllowTaskOverlap(d?.allowTaskOverlap??false);setCompletedMode(d?.completedMode??"fade");setAppearance(current=>({...current,barHeight:snapAppearanceValue("barHeight",d?.barHeight??24),barRadius:snapAppearanceValue("barRadius",d?.barRadius??4),barFill:snapAppearanceValue("barFill",d?.barFill??16),completedOpacity:snapAppearanceValue("completedOpacity",d?.completedOpacity??55)}));}
     if(category==="links"){const d=personalDefaults.links;setHandleGap(nearestPreset(d?.handleGap??4,[2,4,8,12]));setHandleWidth(nearestPreset(d?.handleWidth??6,[4,6,8,10]));setAutoConnectionSides(d?.autoConnectionSides??true);setEdgeLevel(d?.edgeLevel??"regular");setArrowLevel(d?.arrowLevel??"regular");setArrowShape(restoreArrowShape(d?.arrowShape));setAppearance(current=>({...current,lineOpacity:snapAppearanceValue("lineOpacity",d?.lineOpacity??22)}));}
-    if(category==="inbox"){const d=personalDefaults.inbox;setInboxKind(d?.inboxKind??"checklist");setInboxCompleted(d?.inboxCompleted??"show");}
+    if(category==="inbox"){const d=personalDefaults.inbox;setInboxKind(d?.inboxKind??"checklist");setInboxCompleted(d?.inboxCompleted??"show");setInboxGlass(clampInboxGlass(d?.inboxGlass,DEFAULT_INBOX_GLASS));}
     if(category==="appearance"){const d=personalDefaults.appearance;setTheme(d?.theme??"system");setPrimaryColor(d?.primaryColor??"#4C7EF3");setCollapsedProjectColor(d?.collapsedProjectColor??categoryDefaults.整理);setAppearance(current=>({...current,collapsedOpacity:snapAppearanceValue("collapsedOpacity",d?.collapsedOpacity??60)}));setColors(current=>restoreWorkTypeColors(current,d?.colors?restoreCategories(d.colors):categoryDefaults));setTablePalettes(d?.tablePalettes?migrateTablePalettes(d.tablePalettes,2):defaultTablePalettes);}
   };
   const saveCategoryDefault=()=>{
-    const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted}:{theme,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
+    const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted,inboxGlass}:{theme,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
     setPersonalDefaults(current=>({...current,[settingsCategory]:value} as PersonalDefaults));setNotice("当前选项已设为个人默认。");
   };
   const applyColorPreset=(preset:ColorPreset)=>{setPrimaryColor(preset.primary);setColors(current=>{const palette=Object.values(preset.categories);return Object.fromEntries(Object.keys(current).map((name,index)=>[name,preset.categories[name]??palette[index%palette.length]??fallbackColor]));});setTablePalettes(current=>({...current,[preset.mode]:{...preset.table}}));if(theme!==preset.mode)setTheme(preset.mode);};
@@ -1985,7 +2131,7 @@ function TimelineWorkspace() {
     (taskPanelMode&&editing)||(panelMode&&newProjectOpen)?"376px":"0px";
   const settingsPages=([['general',t('交互')],['timeline',timelineTitle],['tasks',t('事项')],['links',t('连线')],['inbox',inboxTitle],['appearance',t('外观与颜色')],['sync',t('数据与同步')]] as const);
   const syncStatusLabel=syncProvider==="local"?t("数据保存在此浏览器"):t(syncStatus==="syncing"?"正在同步":syncStatus==="synced"?"云端已同步":syncStatus==="conflict"?"同步需要处理":"云同步未完成");
-  const taskColumnDivider=(tabIndex=-1)=><button type="button" role="separator" aria-orientation="vertical" aria-label={t("拖动调整事项列宽度")} aria-valuemin={TASK_COLUMN_MIN} aria-valuemax={TASK_COLUMN_MAX} aria-valuenow={taskColumnWidth} tabIndex={tabIndex} className="timeline-column-divider" onPointerDown={startTaskColumnResize} onPointerMove={moveTaskColumnResize} onPointerUp={endTaskColumnResize} onPointerCancel={endTaskColumnResize} onLostPointerCapture={endTaskColumnResize} onKeyDown={keyTaskColumnResize}/>;
+  const taskColumnDivider=(tabIndex=-1)=><button type="button" role="separator" aria-orientation="vertical" aria-label={t("拖动调整事项列宽度")} aria-valuemin={TASK_COLUMN_MIN} aria-valuemax={TASK_COLUMN_MAX} aria-valuenow={displayedTaskColumnWidth} tabIndex={tabIndex} className="timeline-column-divider" onPointerDown={startTaskColumnResize} onPointerMove={moveTaskColumnResize} onPointerUp={endTaskColumnResize} onPointerCancel={endTaskColumnResize} onLostPointerCapture={endTaskColumnResize} onKeyDown={keyTaskColumnResize}/>;
   const hoveredDependency=hoveredEdge?edges.find(edge=>edge.id===hoveredEdge.id):undefined;
   const hoveredSource=hoveredDependency?tasks.find(task=>task.id===hoveredDependency.source.taskId):undefined;
   const hoveredTarget=hoveredDependency?tasks.find(task=>task.id===hoveredDependency.target.taskId):undefined;
@@ -2011,37 +2157,35 @@ function TimelineWorkspace() {
         <span className="toolbar-wordmark" aria-label="SquiTLe">SquiTLe</span>
         <Tabs className="zoom-control" value={theme} onValueChange={value=>setTheme(value as "light"|"dark"|"system")} aria-label={t("主题切换")}><TabsList>{([["light","白天",Sun],["dark","晚上",Moon],["system","跟随系统",Monitor]] as const).map(([value,label,Icon])=><TabsTrigger key={value} value={value} aria-label={t(label)} title={t(label)}><Icon className="size-4"/></TabsTrigger>)}</TabsList></Tabs>
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("切换语言")} title={t("切换语言")}><Globe className="size-4"/></Button></DropdownMenuTrigger><DropdownMenuContent align="start"><DropdownMenuItem onSelect={()=>setLanguage("zh")}>中文<span className="ml-auto">{language==="zh"?"✓":""}</span></DropdownMenuItem><DropdownMenuItem onSelect={()=>setLanguage("en")}>English<span className="ml-auto">{language==="en"?"✓":""}</span></DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+        <span className="toolbar-divider hidden sm:block" aria-hidden="true"/>
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="max-w-52 gap-1 px-2 font-semibold"><span className="truncate">{currentTimeline?.title||"TimeLine"}</span><ChevronDown className="size-4 shrink-0"/></Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="min-w-56">{timelines.map(item=><DropdownMenuItem key={item.documentId} disabled={item.documentId===activeTimelineId} onSelect={()=>void switchTimeline(item.documentId)}><span className="min-w-0 flex-1 truncate">{item.title}</span>{item.temporary?<span className="meta">{t("临时")}</span>:item.cloudOnly?<Cloud className="size-3.5"/>:item.documentId===activeTimelineId?<Check className="size-3.5"/>:null}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>
+        <button type="button" className="toolbar-sync-status hidden xl:inline-flex" data-state={syncStatus==="conflict"||syncStatus==="error"?"warning":undefined} title={syncProvider==="local"?t("项目、事项和设置保存在当前浏览器；更换设备不会自动同步。"):syncAccount?.email} onClick={()=>{setSettingsCategory("sync");setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}}>{syncProvider==="sites"?<Cloud className="size-3.5"/>:<HardDrive className="size-3.5"/>}<span>{syncStatusLabel}</span></button>
       </div>
       <div className="toolbar-actions flex-wrap">
+        {selectedTask && occurrenceLookup.has(selectedTask) && !editing && <Button size="sm" variant="outline" onClick={()=>requestOccurrenceDelete(selectedTask)}><Trash2/>{t("删除重复事项")}</Button>}
         {currentTimeline?.temporary&&<Button size="sm" variant="outline" onClick={()=>void keepCurrentTimeline()}>{syncAccount?t("保留此 TimeLine"):t("登录后保留")}</Button>}
-        <button className="hidden items-center gap-1.5 rounded-md border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted-foreground)] xl:flex" title={syncProvider==="local"?t("项目、事项和设置保存在当前浏览器；更换设备不会自动同步。"):syncAccount?.email} onClick={()=>{setSettingsCategory("sync");setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}}>{syncProvider==="sites"?<Cloud className="size-3.5"/>:<HardDrive className="size-3.5"/>}<span>{syncStatusLabel}</span></button>
         <div className="date-navigation" role="group" aria-label={t("日期导航")}>
           <Button variant="ghost" size="icon" onClick={()=>setAnchor(addDays(anchor,zoom==="day"?-7:-28))} aria-label={t("上一段")}><ChevronLeft/></Button>
           <Button variant="ghost" onClick={()=>focusDate(new Date(),7)}>{t("今天")}</Button>
           <Button variant="ghost" size="icon" onClick={()=>setAnchor(addDays(anchor,zoom==="day"?7:28))} aria-label={t("下一段")}><ChevronRight/></Button>
         </div>
         <Tabs className="zoom-control" value={zoom} onValueChange={v=>{const visibleDate=addDays(anchor,Math.floor(scrollOffset/cellWidth*stepDays));setAnchor(v==="month"?startOfMonth(visibleDate):visibleDate);setZoom(v as "day"|"week"|"month");setScrollOffset(0);lastScroll.current=0;if(viewport.current)viewport.current.scrollLeft=0;}}><TabsList><TabsTrigger value="day">{t("日")}</TabsTrigger><TabsTrigger value="week">{t("周")}</TabsTrigger><TabsTrigger value="month">{t("月")}</TabsTrigger></TabsList></Tabs>
-
-        <AnnouncementsPopover/>
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label={t("意见反馈")} title={t("意见反馈")}><Mail/></Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" aria-label={t("意见反馈")} className="w-fit text-sm">
-            <a href={`mailto:${feedbackEmail}`} className="select-text underline underline-offset-4">{feedbackEmail}</a>
-          </PopoverContent>
-        </Popover>
-        <Popover><PopoverTrigger asChild><Button variant="ghost" size="icon" aria-label={t("操作帮助")}><CircleHelp/></Button></PopoverTrigger><PopoverContent align="end"><div className="help-list"><strong>{t("操作帮助")}</strong>{["拖动事项边缘：调整日期或拉出连线","拖动空白处：平移时间","单击事项或连线：选中","双击事项：编辑；双击空白：新建","Ctrl / ⌘ + C：复制选中事项","Ctrl / ⌘ + X：剪切选中事项","单击空白日期后 Ctrl / ⌘ + V：从该处粘贴","Delete / Backspace：删除选中项","Ctrl / ⌘ + Z：撤销","编辑和设置中 Enter：保存"].map(item=><p key={item}>{t(item)}</p>)}</div></PopoverContent></Popover>
-        <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("外观与更多设置")}><Ellipsis/></Button></DropdownMenuTrigger><DropdownMenuContent align="end" onCloseAutoFocus={event=>finishMenuClose(event,"more-settings")}>
-          <DropdownMenuItem onSelect={()=>openSettingsAfterMenu("more-settings")}><Settings/>{t("外观与设置")}</DropdownMenuItem>
-          <DropdownMenuItem onSelect={()=>void openExample()}><BookOpen/>{t("打开示例")}</DropdownMenuItem>
-        </DropdownMenuContent></DropdownMenu>
+        <span className="toolbar-divider hidden sm:block" aria-hidden="true"/>
+        <div className="toolbar-utilities">
+          <AnnouncementsPopover/>
+          <Popover><PopoverTrigger asChild><Button variant="ghost" size="icon" aria-label={t("操作帮助")} title={t("操作帮助")}><CircleHelp/></Button></PopoverTrigger><PopoverContent align="end"><div className="help-list"><strong>{t("操作帮助")}</strong>{["拖动事项边缘：调整日期或拉出连线","拖动空白处：平移时间","单击事项或连线：选中","双击事项：编辑；双击空白：新建","Ctrl / ⌘ + C：复制选中事项","Ctrl / ⌘ + X：剪切选中事项","单击空白日期后 Ctrl / ⌘ + V：从该处粘贴","Delete / Backspace：删除选中项","Ctrl / ⌘ + Z：撤销","编辑和设置中 Enter：保存"].map(item=><p key={item}>{t(item)}</p>)}</div></PopoverContent></Popover>
+          <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("外观与更多设置")} title={t("外观与更多设置")}><Ellipsis/></Button></DropdownMenuTrigger><DropdownMenuContent align="end" onCloseAutoFocus={event=>finishMenuClose(event,"more-settings")}>
+            <DropdownMenuItem onSelect={()=>openSettingsAfterMenu("more-settings")}><Settings/>{t("外观与设置")}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={()=>void openExample()}><BookOpen/>{t("打开示例")}</DropdownMenuItem>
+            <DropdownMenuSeparator/>
+            <DropdownMenuItem onSelect={()=>{pendingMenuEditor.current={key:"more-settings",open:()=>setFeedbackOpen(true)};}}><Mail/>{t("意见反馈")}</DropdownMenuItem>
+          </DropdownMenuContent></DropdownMenu>
+        </div>
       </div>
     </header>
     <section className={`workspace-shell px-4 py-4 duration-200 motion-reduce:transition-none lg:px-6 ${settingsResizing?"transition-none":"transition-[margin,width]"}`} style={{"--workspace-inset":workspaceInset} as React.CSSProperties}>
 
-      <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--card)]"><div ref={viewport} onDragOver={event=>{const target=inboxTarget(event);if(target){event.preventDefault();event.dataTransfer.dropEffect="link";trackInsertion(event.clientY);setInboxDrop({left:target.left,top:target.top,height:target.height});}else{setInboxDrop(null);clearInsertion();}}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node)){setInboxDrop(null);clearInsertion();}}} onDrop={dropInbox} onScroll={scrollViewport} className="overflow-auto timeline-viewport" style={{overflowAnchor:"none",overscrollBehaviorX:"contain"}}><div className="grid min-w-max" style={{ gridTemplateColumns: `${PROJECT_COLUMN_WIDTH}px ${taskColumnWidth}px ${totalWidth}px` }}>
+      <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--card)]"><div ref={viewport} onDragOver={event=>{const target=inboxTarget(event);if(target){event.preventDefault();event.dataTransfer.dropEffect="link";trackInsertion(event.clientY);setInboxDrop({left:target.left,top:target.top,height:target.height});}else{setInboxDrop(null);clearInsertion();}}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node)){setInboxDrop(null);clearInsertion();}}} onDrop={dropInbox} onScroll={scrollViewport} className="overflow-auto timeline-viewport" style={{overflowAnchor:"none",overscrollBehaviorX:"contain"}}><div className="grid min-w-max" style={{ gridTemplateColumns: `${PROJECT_COLUMN_WIDTH}px ${displayedTaskColumnWidth}px ${totalWidth}px` }}>
         <div className="sticky top-0 left-0 z-[95] flex h-[88px] items-end border-b border-r border-[var(--border)] table-project bg-[var(--table-project)] px-4 pb-2 text-sm font-semibold">{t("项目")}</div>
         <div className="sticky top-0 z-[95] flex h-[88px] items-end border-b border-r border-[var(--border)] table-task bg-[var(--table-task)] px-4 pb-2 text-sm font-semibold" style={{left:PROJECT_COLUMN_WIDTH}}>{t("任务轨")}{taskColumnDivider(0)}</div>
         <div className="sticky top-0 z-[70] h-[88px] overflow-clip border-b border-[var(--border)] table-date bg-[var(--table-date)] date-header">
@@ -2055,7 +2199,7 @@ function TimelineWorkspace() {
         </div>
         <button className="daily-label new-project-cell sticky left-0" style={{gridColumn:1,gridRow:2}} onClick={openNewProject}><Plus size={14}/><span>{t("新建项目")}</span></button>
         <div data-timeline-corner className="daily-label sticky" style={{gridColumn:2,gridRow:2,left:PROJECT_COLUMN_WIDTH}}>{t("当日待办")}{taskColumnDivider()}</div>
-        <div className="daily-header" style={{gridColumn:3,gridRow:2}}><DailyAgenda dates={agendaDates} width={cellWidth/stepDays} tasks={activeTasks} inbox={inbox} colors={colors} onLocate={locateTaskFromAgenda} onComplete={(id,done)=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,done}:item)}))} onReturn={id=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,date:undefined}:item)}))} dragging={!!inboxDragging} onDrop={scheduleInbox}/></div>
+        <div className="daily-header" style={{gridColumn:3,gridRow:2}}><DailyAgenda dates={agendaDates} width={cellWidth/stepDays} tasks={agendaTasks} inbox={inbox} colors={colors} onLocate={locateTaskFromAgenda} onComplete={(id,done)=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,done}:item)}))} onReturn={id=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,date:undefined}:item)}))} dragging={!!inboxDragging} onDrop={scheduleInbox}/></div>
         <div className="sticky left-0 z-[90] table-project bg-[var(--table-project)]" style={{gridColumn:1,gridRow:3}}>{projectGroups.map(group=>{
           const height=visibleRows.filter(row=>row.project.id===group.project.id).reduce((sum,row)=>sum+rowHeight(row),0);
           return <div key={group.project.id} data-row-key={`project-${group.project.id}`} data-project-card={group.project.id} data-dragging={projectDrag===group.project.id||undefined} data-empty={group.tasks.length===0||undefined} data-collapsed={collapsedProjects.has(group.project.id)||undefined} className="project-card relative border-b border-r border-[var(--border)] table-project bg-[var(--table-project)] px-2 py-3" style={{height,borderBottomColor:"var(--table-projectLine)"}}>
@@ -2072,7 +2216,7 @@ function TimelineWorkspace() {
             const key=trackTask?rowId(trackTask):row.kind+row.project.id;
             const projectEnd=visibleRows[index+1]?.project.id!==row.project.id;
             return <div key={row.project.id+key} data-row-key={"label-"+key} data-row-kind={row.kind} data-track-collapsed={row.kind==="summary"&&!!trackTask||undefined} className="schedule-row absolute left-0 w-full border-b border-r border-[var(--border)] table-task bg-[var(--table-task)]" style={{opacity:row.kind==="task"&&row.tasks.every(task=>task.status==="已完成")&&completedMode==="fade"?appearance.completedOpacity/100:1,top:rowTops[index],height:rowHeight(row),transition:"height 180ms ease",backgroundColor:row.kind==="add"?"var(--table-add)":row.kind==="task"&&rowDrag&&rowId(row.task)===rowId(tasks.find(task=>task.id===rowDrag.taskId)??row.task)?"var(--accent)":undefined,color:row.kind==="add"?"var(--table-add-text)":undefined,borderBottomColor:projectEnd?"var(--table-projectLine)":undefined}}>
-              {row.kind==="insert" ? <div className="insertion-slot flex h-full items-center overflow-hidden px-4 text-xs text-blue-700">{row.phase==="ready" ? t("松开放入新行") : ""}</div> : trackTask && (row.kind==="task"||row.kind==="summary") ? (()=>{const track=trackFor(trackTask);return <div className="flex h-full items-center gap-0 px-2">
+              {row.kind==="insert" ? <div className="insertion-slot flex h-full items-center overflow-hidden px-4 text-xs text-blue-700">{row.phase==="ready" ? t("松开放入新行") : ""}</div> : trackTask && (row.kind==="task"||row.kind==="summary") ? (()=>{const track=trackFor(trackTask);return <div className="flex h-full items-center gap-1 pl-1.5 pr-2.5">
                 <button aria-label={t("拖动整行：{0}", t(track.title))} onPointerDown={event=>startRowDrag(event,trackTask,row.project.id)} onClick={event=>event.stopPropagation()} className="row-handle grid h-10 w-4 shrink-0 cursor-grab touch-none place-items-center text-slate-400"><GripVertical size={15}/></button>
                 <button type="button" className="track-collapse grid size-4 shrink-0 place-items-center" aria-expanded={row.kind==="task"} aria-label={t(row.kind==="task"?"折叠任务轨：{0}":"展开任务轨：{0}",t(track.title))} onClick={()=>toggleTrack(track.id)}><ChevronDown size={14}/></button>
                 <button onDoubleClick={()=>openTrackEditor(track)} className="min-w-0 flex-1 text-left" title={t("双击编辑任务轨")}><span className="task-row-name block truncate">{t(track.title)}</span><span className="row-details"><span className="category-dot" title={t(track.type)} style={{"--task-color":colors[track.type]??fallbackColor} as React.CSSProperties}/><span className="meta track-type">{t(track.type)}</span></span></button>
@@ -2141,7 +2285,7 @@ function TimelineWorkspace() {
             const key=trackTask?rowId(trackTask):row.kind+row.project.id;
             const projectEnd=visibleRows[index+1]?.project.id!==row.project.id;
             return <div key={row.project.id+key} data-row-key={"timeline-"+key} onDoubleClick={event=>{if(row.kind==="add")event.stopPropagation();}} className="schedule-row task-interaction-row absolute left-0 w-full border-b border-[var(--border)]" style={{top:rowTops[index],height:rowHeight(row),transition:"height 180ms ease",backgroundColor:row.kind==="add"?"var(--table-add)":row.kind==="task"&&rowDrag&&rowId(row.task)===rowId(tasks.find(task=>task.id===rowDrag.taskId)??row.task)?"var(--accent)":undefined,borderBottomColor:projectEnd?"var(--table-projectLine)":undefined}}>
-              {row.kind==="insert" ? <div className="insertion-slot h-full" aria-label={row.phase==="ready" ? t("松开放入新行") : t("正在展开新行")}/> : row.kind==="task" ? row.tasks.map(task=><div key={task.id} className="task-instance contents">{renderTask(task)}</div>) : row.kind==="summary" && row.tasks.length>0 ? (()=>{const task=summaryTask(row),g=taskGeometry(task);return <button onClick={()=>row.trackTask?toggleTrack(rowId(row.trackTask)):toggleProject(row.project.id)} className="task-body collapsed-summary-task absolute overflow-hidden whitespace-nowrap px-2" style={{left:g.left,width:g.width,top:summaryBarTop,height:summaryBarHeight,"--task-color":collapsedProjectColor} as React.CSSProperties}>{t(task.title)} · {row.tasks.length} {" "}{t("项")}</button>;})() : null}
+              {row.kind==="insert" ? <div className="insertion-slot h-full" aria-label={row.phase==="ready" ? t("松开放入新行") : t("正在展开新行")}/> : row.kind==="task" ? row.tasks.map(task=><div key={task.id} className="task-instance contents">{task.recurrence ? visibleOccurrences.get(task.id)?.map(item=>renderOccurrence(task,item)) : renderTask(task)}</div>) : row.kind==="summary" && row.tasks.length>0 ? (()=>{const task=summaryTask(row),g=taskGeometry(task);return <button onClick={()=>row.trackTask?toggleTrack(rowId(row.trackTask)):toggleProject(row.project.id)} className="task-body collapsed-summary-task absolute overflow-hidden whitespace-nowrap px-2" style={{left:g.left,width:g.width,top:summaryBarTop,height:summaryBarHeight,"--task-color":collapsedProjectColor} as React.CSSProperties}>{t(task.title)} · {row.tasks.length} {" "}{t("项")}</button>;})() : null}
             </div>;
           })}
 
@@ -2149,7 +2293,7 @@ function TimelineWorkspace() {
       </div></div></div>
       <div className="legend-filters" role="group" aria-label={t("按工作类型筛选")}>{Object.entries(colors).map(([name,color])=><button key={name} aria-pressed={categoryFilter===name} onClick={()=>setCategoryFilter(current=>current===name?null:name)} style={{"--task-color":color} as React.CSSProperties}><span className="category-dot"/>{t(name)}</button>)}{categoryFilter&&<button onClick={()=>setCategoryFilter(null)}>{t("显示全部")}</button>}</div>
     </section>
-    {editing && <Dialog key={editing.id} modal={editorMode!=="adjacent"&&!taskPanelMode} open onOpenChange={open => { if (!open&&editing) saveTask(); }}><TaskEditorContent toolbarBottom={panelTop} anchor={adjacentAnchor} onCompositionStartCapture={()=>{taskEditorComposing.current=true;}} onCompositionEndCapture={()=>{window.setTimeout(()=>{taskEditorComposing.current=false;},0);}} onKeyDownCapture={event=>{if(taskEditorComposing.current||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return;saveOnEnter(event,saveTask);}} {...(taskPanelMode ? editorPresentation : {})} data-panel={taskPanelMode ? "true" : undefined} data-language={language} aria-describedby={undefined}
+    {editing && !pendingOccurrenceDelete && <Dialog key={editing.id} modal={editorMode!=="adjacent"&&!taskPanelMode} open onOpenChange={open => { if (!open&&editing) saveTask(); }}><TaskEditorContent toolbarBottom={panelTop} anchor={adjacentAnchor} onCompositionStartCapture={()=>{taskEditorComposing.current=true;}} onCompositionEndCapture={()=>{window.setTimeout(()=>{taskEditorComposing.current=false;},0);}} onKeyDownCapture={event=>{if(taskEditorComposing.current||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return;saveOnEnter(event,saveTask);}} {...(taskPanelMode ? editorPresentation : {})} data-panel={taskPanelMode ? "true" : undefined} data-language={language} aria-describedby={undefined}
       className="task-editor"
       onOpenAutoFocus={event => {
         if (adjacentAnchor && tasks.some(task => task.id === editing.id) && event.target instanceof HTMLElement) {
@@ -2163,15 +2307,22 @@ function TimelineWorkspace() {
         <div className="editor-heading">
           <Input id="title" autoFocus={!adjacentAnchor || !tasks.some(task => task.id === editing.id)} aria-label={t("事项名称")} placeholder={t("事项名称")} value={editing.title}
             onChange={event => setEditing({ ...editing, title: event.target.value })} />
-          <Collapsible defaultOpen={!!creationMonth}>
+          <Collapsible defaultOpen={!!creationMonth || !!occurrenceEdit}>
             <CollapsibleTrigger className="editor-date-summary">
-              <CalendarDays aria-hidden="true" size={15}/><span>{editorDateLabel(editing)}</span><ChevronDown size={14}/>
+              <CalendarDays aria-hidden="true" size={15}/><span className="editor-date-label">{t("日期")}</span><span className="editor-date-value">{editorDateLabel(editing)}</span><ChevronDown size={14}/>
             </CollapsibleTrigger>
             <CollapsibleContent forceMount className="editor-dates grid gap-3 data-[state=closed]:hidden">
       {creationMonth&&<div className="grid grid-cols-2 gap-3 "><div className="grid gap-2"><Label htmlFor="creation-month">{t("起始月份")}</Label><Input id="creation-month" type="month" value={creationMonth} onChange={e=>{if(!e.target.value)return;const value=e.target.value;setCreationMonth(value);const end=endingMonth&&endingMonth>value?endingMonth:"";setEndingMonth(end);setEditing({...editing,...monthRange(value,end)});}}/></div><div className="grid gap-2"><Label htmlFor="ending-month">{t("结束月份（可选）")}</Label><Input id="ending-month" type="month" min={format(addMonths(new Date(creationMonth+"-01T00:00:00"),1),"yyyy-MM")} value={endingMonth} onChange={e=>{const value=e.target.value;if(value&&value<=creationMonth)return;setEndingMonth(value);setEditing({...editing,...monthRange(creationMonth,value)});}}/></div><p className="col-span-2 text-xs text-[var(--muted-foreground)]">{t("起点取今天与指定月 16 日中较早的一天；终点为结束月份 15 日，留空默认次月。")}</p></div>}
-      <div className="grid grid-cols-2 gap-3"><div className="grid gap-2"><Label>{t("开始时间")}</Label><ManualDateField label={t("开始时间")} value={editing.start} min="1000-01-01" max="9999-12-31" onInvalid={invalid=>setDateErrors(current=>({...current,start:invalid}))} onValid={value=>setEditing({...editing,start:value})}/></div><div className="grid gap-2"><Label>{t("结束时间")}</Label><ManualDateField label={t("结束时间")} value={editing.end} min={editing.start} max="9999-12-31" onInvalid={invalid=>setDateErrors(current=>({...current,end:invalid}))} onValid={value=>setEditing({...editing,end:value})}/></div></div>
+      <div className="grid grid-cols-2 gap-3"><div className="grid gap-2"><Label>{t("开始时间")}</Label><ManualDateField label={t("开始时间")} value={editing.start} min="1000-01-01" max="9999-12-31" onInvalid={invalid=>setDateErrors(current=>({...current,start:invalid}))} onValid={value=>setEditing({...editing,start:value,recurrence:editing.recurrence?.frequency==="monthly" && value!==editing.start ? {...editing.recurrence,monthDay:undefined} : editing.recurrence,end:editing.recurrence ? calendarShift(value,dayDifference(editing.start,editing.end)) : editing.end})}/></div><div className="grid gap-2"><Label>{t("结束时间")}</Label><ManualDateField label={t("结束时间")} value={editing.end} min={editing.start} max="9999-12-31" onInvalid={invalid=>setDateErrors(current=>({...current,end:invalid}))} onValid={value=>{explicitEndDate.current=true;setEditing({...editing,end:value});}}/></div></div>
             </CollapsibleContent>
           </Collapsible>
+          <RepeatFields task={editing} onChange={next=>{
+            const newRepeating=next.recurrence && !editing.recurrence && !explicitEndDate.current && !tasks.some(task=>task.id===editing.id);
+            if(newRepeating)setCreationMonth(null);
+            setEditing(newRepeating ? {...next,end:next.start} : next);
+          }} scope={occurrenceEdit?.scope}
+            isFirstOccurrence={!!occurrenceEdit && tasks.find(task=>task.id===occurrenceEdit.seriesId)?.start === occurrenceEdit.slot}
+            weekStart={weekStart} onScope={scope=>setOccurrenceEdit(current=>current && {...current,scope})}/>
         </div>
         <div className="editor-group editor-properties">
           <div className="editor-row">
@@ -2222,7 +2373,7 @@ function TimelineWorkspace() {
           <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-2"><Input data-enter-action="local" value={newTaskOutput} onChange={event=>setNewTaskOutput(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();addTaskOutput();}}} placeholder={t("添加一项输出…")}/><Button type="button" variant="outline" onClick={addTaskOutput} disabled={!newTaskOutput.trim()}><Plus className="size-4"/>{t("添加")}</Button></div>
         </CollapsibleContent>
       </Collapsible>
-          <Collapsible className="editor-detail group">
+          {!occurrenceEdit && <Collapsible className="editor-detail group">
             <CollapsibleTrigger className="editor-relation-trigger">
               {adjacentAnchor && <Link2 size={15} aria-hidden="true"/>}<span>{t("关联任务")}</span><span className="editor-detail-preview">{editingEdges.length || ""}</span>
               <ChevronDown className="size-4 transition-transform group-data-[state=open]:rotate-180"/>
@@ -2230,11 +2381,16 @@ function TimelineWorkspace() {
             <CollapsibleContent forceMount className="px-3 pb-3 data-[state=closed]:hidden">
       <div className="grid gap-4">{relationEditor("source")}{relationEditor("target")}</div>
             </CollapsibleContent>
-          </Collapsible>
+          </Collapsible>}
         </div>
       <label className="editor-milestone"><input type="checkbox" checked={!!editing.milestone} onChange={e => setEditing({ ...editing, milestone: e.target.checked, end: editing.start })} className="size-4 accent-[var(--primary)]" />{t("设为里程碑")}</label>
       {editError&&<p role="alert" className="text-sm text-[var(--destructive)]">{t(editError)}</p>}
-    </div>}<DialogFooter>{tasks.some(task=>task.id===editing?.id) && <Button variant="ghost" className="mr-auto text-[var(--destructive)] hover:bg-[var(--accent)] hover:text-[var(--destructive)]" onClick={() => { if(!editing)return; deleteTask(editing.id); setEditing(null); setEditingEdges([]); }}>{t("删除事项")}</Button>}<Button variant="outline" onClick={() => { setEditing(null); setEditingEdges([]); setNewTaskOutput(""); }}>{t("取消")}</Button><Button onClick={()=>saveTask()} >{t("保存")}</Button></DialogFooter></TaskEditorContent></Dialog>}
+    </div>}<DialogFooter>{tasks.some(task=>task.id===editing?.id) && <Button variant="ghost" className="mr-auto text-[var(--destructive)] hover:bg-[var(--accent)] hover:text-[var(--destructive)]" onClick={() => { if(!editing)return;
+        if(occurrenceEdit){
+          setPendingOccurrenceDelete({seriesId:occurrenceEdit.seriesId,slot:occurrenceEdit.slot,title:editing.title});
+          return;
+        }
+        deleteTask(editing.id); setEditing(null); setEditingEdges([]); }}>{t("删除事项")}</Button>}<Button variant="secondary" onClick={() => { setEditing(null); setEditingEdges([]); setNewTaskOutput(""); }}>{t("取消")}</Button><Button onClick={()=>saveTask()} >{t("保存")}</Button></DialogFooter></TaskEditorContent></Dialog>}
     <Dialog open={!!editingEdge} onOpenChange={open=>{if(!open&&editingEdge)saveEdge();}}><DialogContent onKeyDownCapture={event=>saveOnEnter(event,saveEdge)} className="border-[var(--border)] bg-[var(--card)] sm:max-w-[560px]"><DialogHeader><DialogTitle>{t("编辑连接线")}</DialogTitle><DialogDescription>{editingEdge?t("{0} → {1}",t(tasks.find(task=>task.id===editingEdge.source.taskId)?.title??""),t(tasks.find(task=>task.id===editingEdge.target.taskId)?.title??"")):""}</DialogDescription></DialogHeader>{editingEdge&&<div className="grid gap-4 py-2">
       <div className="grid gap-2"><div className="flex items-center gap-1.5"><Label>{t("连接线备忘")}</Label><TooltipProvider><Tooltip><TooltipTrigger asChild><button type="button" className="memo-info size-7" aria-label={t("连接线输出说明")}><CircleHelp className="size-4"/></button></TooltipTrigger><TooltipContent className="memo-help"><strong>{t("选择前置事项要交付给后置事项的输出。")}</strong><span>{t("这里引用的是前置事项中的原始内容，不会生成重复副本。")}</span></TooltipContent></Tooltip></TooltipProvider></div><p className="text-xs text-[var(--muted-foreground)]">{t("从前置事项的编号输出中选择。")}</p>
         {edgeSourceOutputs.length?<ol className="grid gap-2">{edgeSourceOutputs.map((output,index)=><li key={output.id}><label className="flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border)] px-3 py-2.5 text-sm hover:bg-[var(--accent)]"><Checkbox checked={(editingEdge.outputIds??[]).includes(output.id)} onCheckedChange={checked=>setEditingEdge(current=>current?{...current,outputIds:checked?[...new Set([...(current.outputIds??[]),output.id])]:(current.outputIds??[]).filter(id=>id!==output.id)}:current)}/><span className="min-w-0"><span className="mr-2 tabular-nums text-[var(--muted-foreground)]">{index+1}.</span><span className="break-words">{output.text}</span></span></label></li>)}</ol>:<p className="rounded-lg border border-dashed border-[var(--border)] px-3 py-4 text-sm text-[var(--muted-foreground)]">{t("前置事项还没有输出，可在下方直接新增。")}</p>}
@@ -2287,6 +2443,18 @@ function TimelineWorkspace() {
             </details>
           </section>;
         })}
+      </DialogContent>
+    </Dialog>
+    <Dialog open={feedbackOpen} onOpenChange={setFeedbackOpen}>
+      <DialogContent className="border-[var(--border)] bg-[var(--card)] sm:max-w-[380px]">
+        <DialogHeader>
+          <DialogTitle>{t("意见反馈")}</DialogTitle>
+          <DialogDescription>{t("欢迎通过邮件反馈使用问题或功能建议。")}</DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 text-sm">
+          <a href={`mailto:${feedbackEmail}`} className="select-text truncate font-medium text-[var(--foreground)] underline-offset-4 hover:underline">{feedbackEmail}</a>
+          <Button type="button" size="sm" variant="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(feedbackEmail);setNotice("已复制反馈邮箱。");}catch{setNotice("复制失败，请手动选中复制。");}}}><Copy className="size-3.5"/>{t("复制邮箱")}</Button>
+        </div>
       </DialogContent>
     </Dialog>
     <Dialog modal={!panelMode} open={newProjectOpen} onOpenChange={open => { setNewProjectOpen(open); if (!open) {setNewProjectName("");setEditingProjectId(null);} }}><DialogContent {...editorPresentation} data-panel={panelMode ? "true" : undefined} className="border-[var(--border)] bg-[var(--card)] sm:max-w-[420px]"><DialogHeader><DialogTitle>{t(editingProjectId?"重命名项目":"添加项目")}</DialogTitle><DialogDescription>{t(editingProjectId?"修改项目名称，不会影响其中的事项。":"新项目会立即出现在左侧项目栏中。")}</DialogDescription></DialogHeader><div className="grid gap-2 py-2"><Label htmlFor="project-name">{t("项目名称")}</Label><Input id="project-name" autoFocus value={newProjectName} onChange={e => setNewProjectName(e.target.value)} onCompositionStart={()=>{projectNameComposing.current=true;}} onCompositionEnd={()=>{window.setTimeout(()=>{projectNameComposing.current=false;},0);}} onKeyDown={e=>{if(projectNameComposing.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;saveOnEnter(e,saveProject);}} placeholder={t("例如：研究项目 A")} /></div><DialogFooter><Button variant="outline" onClick={() => setNewProjectOpen(false)}>{t("取消")}</Button><Button onClick={saveProject} disabled={!newProjectName.trim() || projects.some(project => project.id!==editingProjectId&&project.name.toLocaleLowerCase() === newProjectName.trim().toLocaleLowerCase())} className="bg-[var(--secondary)] text-[var(--foreground)] hover:bg-[var(--accent)]">{t(editingProjectId?"保存":"添加项目")}</Button></DialogFooter></DialogContent></Dialog>
@@ -2358,6 +2526,7 @@ function TimelineWorkspace() {
           {settingsCategory==="inbox"&&<>
             <div className="setting-row"><div><strong>{t("默认条目格式")}</strong></div><div className="flex gap-2">{inboxKinds.map(kind=><Button key={kind} variant={inboxKind===kind?"default":"outline"} aria-pressed={inboxKind===kind} onClick={()=>setInboxKind(kind)}>{t(kind==="checklist"?"勾选":kind==="numbered"?"编号":"圆点")}</Button>)}</div></div>
             <div className="setting-row"><div><strong>{t("已完成条目")}</strong><p>{t("已完成条目始终移动到底部。")}</p></div><Tabs value={inboxCompleted} onValueChange={value=>setInboxCompleted(value as typeof inboxCompleted)}><TabsList><TabsTrigger value="show">{t("显示保留")}</TabsTrigger><TabsTrigger value="hide">{t("隐藏")}</TabsTrigger></TabsList></Tabs></div>
+            <div className="setting-row"><div><strong>{t("毛玻璃强度")}</strong><p>{t("调节 TodoList 面板的透明与模糊程度，“无”为纯实心。")}</p></div><PresetTabs value={inboxGlass} onChange={value=>setInboxGlass(clampInboxGlass(Number(value)))} options={[[t("无"),0],[t("低"),50],[t("中"),100],[t("高"),150]]}/></div>
           </>}
           {settingsCategory==="appearance"&&<>
             <div className="setting-row"><div><strong>{t("主题")}</strong></div><Tabs value={theme} onValueChange={value=>setTheme(value as typeof theme)}><TabsList><TabsTrigger value="light">{t("白天")}</TabsTrigger><TabsTrigger value="dark">{t("晚上")}</TabsTrigger><TabsTrigger value="system">{t("跟随系统")}</TabsTrigger></TabsList></Tabs></div>
@@ -2391,9 +2560,21 @@ function TimelineWorkspace() {
     <AlertDialog open={!!pendingTimelineDelete} onOpenChange={open=>{if(!open)setPendingTimelineDelete(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("删除 TimeLine“{0}”？",pendingTimelineDelete?.title??"")}</AlertDialogTitle><AlertDialogDescription>{t("其中的项目、事项、连线和 TodoList 内容都会删除；若已保存到账号，也会从云端删除。此操作无法撤回。")}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction className="bg-[var(--destructive)] text-white hover:bg-[var(--destructive)]/90" onClick={()=>void confirmTimelineDelete()}>{t("确认删除")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     <AlertDialog open={!!pendingImport} onOpenChange={open=>{if(!open)setPendingImport(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("导入并覆盖当前数据？")}</AlertDialogTitle><AlertDialogDescription>{t("将使用 {0} 中的项目、事项和设置覆盖当前浏览器数据。导入前会在此浏览器保留一份临时恢复副本。",pendingImport?.name??"")}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction onClick={confirmJsonImport}>{t("继续导入")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     <AlertDialog open={!!pendingWorkTypeDelete} onOpenChange={open=>{if(!open)setPendingWorkTypeDelete(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("删除工作类型“{0}”？",t(pendingWorkTypeDelete??""))}</AlertDialogTitle><AlertDialogDescription>{t("使用此类型的事项将统一改为“{0}”，日期、状态和关系保持不变。",t(workTypes.find(type=>type!==pendingWorkTypeDelete)??fallbackType))}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction className="bg-[var(--destructive)] text-white hover:bg-[var(--destructive)]/90" onClick={confirmWorkTypeDelete}>{t("删除工作类型")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+    <AlertDialog open={!!pendingOccurrenceDelete} onOpenChange={open=>{if(!open)setPendingOccurrenceDelete(null);}}>
+      <AlertDialogContent>
+        <AlertDialogHeader><AlertDialogTitle>{t("删除重复事项")}</AlertDialogTitle>
+          <AlertDialogDescription>{pendingOccurrenceDelete && t("“{0}” · 原定于 {1}",t(pendingOccurrenceDelete.title),pendingOccurrenceDelete.slot)}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("取消")}</AlertDialogCancel>
+          <AlertDialogAction variant="outline" onClick={()=>confirmOccurrenceDelete("single")}>{t("仅删除本次")}</AlertDialogAction>
+          <AlertDialogAction variant="destructive" onClick={()=>confirmOccurrenceDelete("future")}>{t("删除本次及以后")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
     <AlertDialog open={!!pendingProjectDelete} onOpenChange={open=>{if(!open)setPendingProjectDelete(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("删除项目“{0}”？",pendingProjectDelete?.project.name??"")}</AlertDialogTitle><AlertDialogDescription>{pendingProjectDelete?.cascade?t("该项目及其中的事项、里程碑和相关连线将被删除。删除后可在 5 秒内撤回。") : t("项目中的事项将移至未分类，日期、状态、备忘和任务关系都会保留。")}</AlertDialogDescription></AlertDialogHeader><label className="flex items-start gap-3 rounded-lg border border-[var(--border)] p-3"><Checkbox checked={pendingProjectDelete?.cascade??false} onCheckedChange={value=>setPendingProjectDelete(current=>current?{...current,cascade:value===true}:null)}/><span><strong>{t("同时永久删除项目中的全部事项")}</strong><span className="meta mt-1 block">{t("这会一并删除里程碑和与这些事项相连的依赖关系。")}</span></span></label><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction className="bg-[var(--destructive)] text-white hover:bg-[var(--destructive)]/90" onClick={confirmProjectDelete}>{t(pendingProjectDelete?.cascade?"确认全部删除":"删除项目")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     {ready&&(
-      <InboxPanel items={todoItems} defaultKind={inboxKind} sort={inboxSort} collapsed={inboxCollapsed} title={inboxTitle} size={inboxSize} completedVisibility={inboxCompleted} onSortChange={setInboxSort} onCollapse={setInboxCollapsed} onSizeChange={onInboxSizeChange} onChange={updateTodoItems} onDelete={deleteTodoItem} onUndoDelete={undoTodoDelete} onDrag={id=>{setInboxDragging(id);if(!id){setInboxDrop(null);clearInsertion();}}}/>
+      <InboxPanel items={todoItems} defaultKind={inboxKind} sort={inboxSort} collapsed={inboxCollapsed} title={inboxTitle} size={inboxSize} glass={inboxGlass} completedVisibility={inboxCompleted} onSortChange={setInboxSort} onCollapse={setInboxCollapsed} onSizeChange={onInboxSizeChange} onChange={updateTodoItems} onDelete={deleteTodoItem} onRequestOccurrenceDelete={requestOccurrenceDelete} onUndoDelete={undoTodoDelete} onDrag={id=>{setInboxDragging(id);if(!id){setInboxDrop(null);clearInsertion();}}}/>
     )}
   </main>;
 }

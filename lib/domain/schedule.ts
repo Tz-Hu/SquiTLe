@@ -1,9 +1,10 @@
 import type {ArchiveState} from "./project-archive";
+import type {RecurrenceRule} from "./recurrence";
 export type TaskType = string;
 import type {InboxKind,InboxUrgency} from "./inbox";
 
 export type TaskOutput = { id: string; text: string };
-export type Task = ArchiveState & { id: string; rowId?: string; title: string; memo?: string; outputs?: TaskOutput[]; projectIds: string[]; order: Record<string, number>; type: TaskType; start: string; end: string; status: "未开始" | "进行中" | "已完成"; milestone?: boolean; urgency?:InboxUrgency; todoKind?:InboxKind };
+export type Task = ArchiveState & { id: string; recurrence?: RecurrenceRule; rowId?: string; title: string; memo?: string; outputs?: TaskOutput[]; projectIds: string[]; order: Record<string, number>; type: TaskType; start: string; end: string; status: "未开始" | "进行中" | "已完成"; milestone?: boolean; urgency?:InboxUrgency; todoKind?:InboxKind };
 export type TransferMode = "move" | "copy" | "share";
 export type Port = { taskId: string; day: number; side: "top" | "bottom" };
 export type Dependency = { id: string; source: Port; target: Port; outputIds?: string[] };

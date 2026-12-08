@@ -1,9 +1,10 @@
 import type {Task} from "./schedule";
+import {schedulesOverlap,seriesOverlapsItself} from "./recurrence.ts";
 export const rowId=(task:Task)=>task.rowId??task.id;
 export function hasItemOverlap(tasks:Task[],id:string):boolean {
  const task=tasks.find(item=>item.id===id);
- if(!task||task.milestone)return false;
- return tasks.some(other=>other.id!==id&&!other.milestone&&rowId(other)===rowId(task)&&other.projectIds.some(project=>task.projectIds.includes(project))&&task.start<=other.end&&other.start<=task.end);
+ if(!task)return false;
+ return seriesOverlapsItself(task)||tasks.some(other=>other.id!==id&&rowId(other)===rowId(task)&&other.projectIds.some(project=>task.projectIds.includes(project))&&schedulesOverlap(task,other));
 }
 export const canPlaceItem=(tasks:Task[],id:string,allowOverlap:boolean)=>allowOverlap||!hasItemOverlap(tasks,id);
 export function moveRow(tasks:Task[],id:string,from:string,to:string,before?:string):Task[]{
