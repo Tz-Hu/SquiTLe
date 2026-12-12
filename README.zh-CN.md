@@ -19,7 +19,7 @@
   <a href="#同步与隐私">WebDAV 同步</a>
 </p>
 
-![SquiTLe 英文夜间界面](docs/assets/squitle-overview-dark-en.jpg)
+![SquiTLe 英文夜间界面](docs/assets/squitle-showcase-v08.jpg)
 
 ## 核心特性
 

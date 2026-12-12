@@ -19,7 +19,7 @@
   <a href="#sync--privacy">WebDAV Sync</a>
 </p>
 
-![SquiTLe in English dark mode](docs/assets/squitle-overview-dark-en.jpg)
+![SquiTLe in English dark mode](docs/assets/squitle-showcase-v08.jpg)
 
 ## Highlights
 
