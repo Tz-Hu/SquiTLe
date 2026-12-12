@@ -7,7 +7,7 @@ import {visibleMonthSegment} from '../lib/presentation/calendar-header.ts';
 
 test('every literal translation key in the UI has English copy',()=>{
   const mobileFiles=readdirSync('features/mobile').filter(name=>name.endsWith('.tsx')).map(name=>'features/mobile/'+name);
-  for(const file of ['features/timeline/timeline-app.tsx','features/timeline/task-actions.tsx','features/timeline/project-filter-menu.tsx','features/inbox/use-span-label.ts','components/shared/manual-date-field.tsx','features/inbox/inbox-panel.tsx','features/inbox/daily-agenda.tsx',...mobileFiles]){
+  for(const file of ['features/timeline/timeline-app.tsx','app/sync/page.tsx','app/sync/signout/page.tsx','features/timeline/task-actions.tsx','features/timeline/project-filter-menu.tsx','features/inbox/use-span-label.ts','components/shared/manual-date-field.tsx','features/inbox/inbox-panel.tsx','features/inbox/daily-agenda.tsx',...mobileFiles]){
     const tree=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
     function check(n:ts.Node){
       if(ts.isCallExpression(n)&&n.expression.getText(tree)==='t'&&n.arguments[0]){
@@ -47,4 +47,43 @@ test('month labels center in the visible merged-header region',()=>{
 test('notices leave shortcut hints to the toast, which shows Ctrl+Z on desktop and an undo button on phones',()=>{
   const source=readFileSync('features/timeline/timeline-app.tsx','utf8');
   assert.deepEqual([...source.matchAll(/(?:setNotice|notifyUndoable)\([^;]*?Ctrl\+Z/g)].map(match=>match[0]),[]);
+});
+
+test('setNotice never receives untranslated Chinese text',()=>{
+  const file='features/timeline/timeline-app.tsx';
+  const tree=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+  const offenders:string[]=[];
+  const scan=(node:ts.Node,insideT:boolean)=>{
+    if(ts.isCallExpression(node)&&node.expression.getText(tree)==='t')insideT=true;
+    const literal=ts.isStringLiteral(node)||ts.isNoSubstitutionTemplateLiteral(node)||ts.isTemplateExpression(node);
+    if(literal&&!insideT&&/[㐀-鿿]/u.test(node.getText(tree)))offenders.push(`${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line+1}: ${node.getText(tree)}`);
+    ts.forEachChild(node,child=>scan(child,insideT));
+  };
+  const visit=(node:ts.Node)=>{
+    if(ts.isCallExpression(node)&&node.expression.getText(tree)==='setNotice')node.arguments.forEach(arg=>scan(arg,false));
+    ts.forEachChild(node,visit);
+  };
+  visit(tree);
+  assert.deepEqual(offenders,[]);
+});
+test('every recovery notice stored in a variable has English copy',()=>{
+  for(const file of ['features/timeline/timeline-app.tsx']){
+    const tree=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+    const visit=(node:ts.Node)=>{
+      // Messages kept in constants and translated where they are shown.
+      if(ts.isVariableDeclaration(node)&&/NOTICE|MESSAGES/.test(node.name.getText(tree))){
+        const check=(child:ts.Node)=>{if(ts.isStringLiteral(child)&&/[㐀-鿿]/u.test(child.text))assert.ok(english[child.text],child.text);ts.forEachChild(child,check);};
+        check(node);
+      }
+      ts.forEachChild(node,visit);
+    };
+    visit(tree);
+  }
+});
+test('open-source sync settings offer only local and WebDAV',()=>{
+  const source=readFileSync('features/timeline/timeline-app.tsx','utf8');
+  assert.doesNotMatch(source,/TabsTrigger value="sites"/);
+  assert.doesNotMatch(source,/href="\/sync"/);
+  assert.doesNotMatch(source,/登录后保留|邮箱验证码登录/);
+  assert.doesNotMatch(source,/setSyncProvider\("sites"\)|SYNC_PROVIDER_KEY,"sites"/);
 });

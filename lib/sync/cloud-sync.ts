@@ -50,7 +50,7 @@ export async function remoteRevisionChanged(
 export function documentFingerprint(document:ScheduleDocument){
   // Revisions/timestamps describe writes, not user edits. Sort object keys so
   // hydration/serialization order and device-only layout cannot create changes.
-  return JSON.stringify({documentId:document.documentId,title:document.title??"",data:sharedState(document.data)},(_key,value)=>
+  return JSON.stringify({documentId:document.documentId,title:document.title??"",deletedTaskIds:document.deletedTaskIds,data:sharedState(document.data)},(_key,value)=>
     value&&typeof value==="object"&&!Array.isArray(value)
       ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])):value);
 }
@@ -72,12 +72,23 @@ export function checkpointFrom(snapshot:CloudScheduleSnapshot,now:()=>Date=()=>n
   };
 }
 
+export function sameSyncCheckpoint(a: SyncCheckpoint | null, b: SyncCheckpoint | null) {
+  return a === b || (a !== null && b !== null && a.documentId === b.documentId &&
+    a.serverRevision === b.serverRevision && a.documentFingerprint === b.documentFingerprint);
+}
+
 export async function syncScheduleDocument(
   local:ScheduleDocument,
   checkpoint:SyncCheckpoint|null,
   cloud:CloudScheduleStore,
   now:()=>Date=()=>new Date(),
+  expectedLocalCheckpoint?: SyncCheckpoint | null,
 ):Promise<SyncResult>{
+  // The caller supplies its rendered baseline separately from the freshly
+  // loaded storage checkpoint. No remote read/write is safe after tab drift.
+  if (expectedLocalCheckpoint !== undefined && !sameSyncCheckpoint(checkpoint, expectedLocalCheckpoint)) {
+    throw new Error("local_checkpoint_changed");
+  }
   const remote=await cloud.load(local.documentId);
   if(!remote){
     if(checkpoint&&checkpoint.documentId===local.documentId){
@@ -96,8 +107,9 @@ export async function syncScheduleDocument(
     return {status:"initial-choice",local,remote,checkpoint:null};
   }
 
-  const localChanged=localFingerprint!==checkpointFingerprint(checkpoint.documentFingerprint);
-  const remoteChanged=remote.serverRevision!==checkpoint.serverRevision;
+  const baseline = checkpointFingerprint(checkpoint.documentFingerprint);
+  const localChanged = localFingerprint !== baseline;
+  const remoteChanged = remote.serverRevision !== checkpoint.serverRevision || remoteFingerprint !== baseline;
   if(!localChanged&&!remoteChanged){
     return {status:"current",document:local,checkpoint:{...checkpoint,syncedAt:now().toISOString()}};
   }

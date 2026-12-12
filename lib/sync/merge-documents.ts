@@ -11,7 +11,6 @@ export type DocumentMergeResult={document:ScheduleDocument;stats:DocumentMergeSt
 const normalized=(value:unknown)=>typeof value==="string"?value.trim().toLocaleLowerCase():"";
 const unique=<T>(values:T[])=>[...new Set(values)];
 const newerDocument=(local:ScheduleDocument,remote:ScheduleDocument)=>Date.parse(remote.updatedAt)>Date.parse(local.updatedAt)?remote:local;
-const taskKey=(task:Task)=>[normalized(task.title),task.start,task.end,task.milestone?"milestone":"task",normalized(task.type),normalized(task.memo),task.recurrence ? task.id : ""].join("\u001f");
 const inboxKey=(item:InboxItem)=>[normalized(item.text),item.date??"",item.endDate??"",item.taskId??""].join("\u001f");
 
 function mergeOutputs(preferred:TaskOutput[]=[],other:TaskOutput[]=[],idMap:Map<string,string>){
@@ -50,19 +49,35 @@ export function mergeScheduleDocuments(
     const copy={...project};projects.push(copy);projectIdMap.set(copy.id,copy.id);projectByName.set(normalized(copy.name),copy);
   }
 
-  const tasks=(preferredState.tasks as Task[]).map(task=>({...task,projectIds:[...task.projectIds],order:{...task.order},outputs:(task.outputs??[]).map(output=>({...output}))}));
-  const taskIdMap=new Map<string,string>(tasks.map(task=>[task.id,task.id]));
-  const taskByKey=new Map(tasks.map(task=>[taskKey(task),task]));
-  const outputIdMaps=new Map<string,Map<string,string>>();
+  const deletions = new Map<string, string>();
+  for (const doc of [local, remote]) {
+    for (const [id, at] of Object.entries(doc.deletedTaskIds ?? {})) {
+      const previous = deletions.get(id);
+      if (!previous || Date.parse(at) > Date.parse(previous)) deletions.set(id, at);
+    }
+  }
+  const survives = (task: Task & { updatedAt?: string }) => {
+    const deletedAt = deletions.get(task.id);
+    return !deletedAt || Date.parse(task.updatedAt ?? "") > Date.parse(deletedAt);
+  };
+  const byId = new Map<string, Task>();
   let addedTasks=0,deduplicatedTasks=0;
+  for (const task of preferredState.tasks as Task[]) {
+    if (!survives(task)) continue;
+    if (byId.has(task.id)) { deduplicatedTasks++; continue; }
+    byId.set(task.id, {...task, projectIds:[...task.projectIds], order:{...task.order},
+      outputs:(task.outputs??[]).map(output=>({...output}))});
+  }
+  const outputIdMaps=new Map<string,Map<string,string>>();
   for(const source of otherState.tasks as Task[]){
+    if (!survives(source)) continue;
     const mappedProjects=unique(source.projectIds.map(id=>projectIdMap.get(id)??id));
     const mappedOrder=Object.fromEntries(Object.entries(source.order).map(([id,order])=>[projectIdMap.get(id)??id,order]));
     const candidate={...source,projectIds:mappedProjects,order:mappedOrder};
-    const existing=tasks.find(task=>task.id===source.id)??taskByKey.get(taskKey(candidate));
+    const existing=byId.get(source.id);
     if(existing){
       mergeArchiveState(existing,source);
-      taskIdMap.set(source.id,existing.id);deduplicatedTasks++;
+      deduplicatedTasks++;
       const outputMap=new Map<string,string>();
       existing.projectIds=unique([...existing.projectIds,...mappedProjects]);
       existing.order={...mappedOrder,...existing.order};
@@ -71,9 +86,10 @@ export function mergeScheduleDocuments(
       continue;
     }
     const copy={...candidate,outputs:(source.outputs??[]).map(output=>({...output}))};
-    tasks.push(copy);taskByKey.set(taskKey(copy),copy);taskIdMap.set(source.id,copy.id);addedTasks++;
+    byId.set(copy.id,copy);addedTasks++;
   }
 
+  const tasks = [...byId.values()];
   const tracksById = new Map((preferredState.tracks as TaskTrack[]).map(track => [track.id,{...track}]));
   for (const track of otherState.tracks as TaskTrack[]) {
     const retained = tracksById.get(track.id);
@@ -83,12 +99,11 @@ export function mergeScheduleDocuments(
   const edges:Dependency[]=[];
   const edgeKeys=new Set<string>();
   const edgeIds=new Set<string>();
-  const taskIds=new Set(tasks.map(task => task.id));
   const appendEdges=(values:Dependency[],mapOther:boolean)=>{
     for(const edge of values){
-      const sourceTask=mapOther?(taskIdMap.get(edge.source.taskId)??edge.source.taskId):edge.source.taskId;
-      const targetTask=mapOther?(taskIdMap.get(edge.target.taskId)??edge.target.taskId):edge.target.taskId;
-      if(sourceTask===targetTask||!taskIds.has(sourceTask)||!taskIds.has(targetTask))continue;
+      const sourceTask=edge.source.taskId;
+      const targetTask=edge.target.taskId;
+      if(sourceTask===targetTask||!byId.has(sourceTask)||!byId.has(targetTask))continue;
       const outputMap=mapOther?outputIdMaps.get(edge.source.taskId):undefined;
       const next={...edge,source:{...edge.source,taskId:sourceTask},target:{...edge.target,taskId:targetTask},outputIds:unique((edge.outputIds??[]).map(id=>outputMap?.get(id)??id))};
       const key=dependencyPairKey(next);if(edgeIds.has(next.id)||edgeKeys.has(key))continue;
@@ -102,12 +117,18 @@ export function mergeScheduleDocuments(
   const inbox=(Array.isArray(preferredState.inbox)?preferredState.inbox:[] as InboxItem[]).map((item:InboxItem)=>({...item}));
   const inboxIds=new Set(inbox.map(item=>item.id)),inboxKeys=new Set(inbox.map(inboxKey));
   for(const raw of Array.isArray(otherState.inbox)?otherState.inbox as InboxItem[]:[]){
-    const item={...raw,...(raw.taskId?{taskId:taskIdMap.get(raw.taskId)??raw.taskId}:{})};
+    const item={...raw};
     const key=inboxKey(item);if(inboxIds.has(item.id)||inboxKeys.has(key))continue;
     inbox.push(item);inboxIds.add(item.id);inboxKeys.add(key);
   }
 
   const data={...preferredState,projects,tasks,edges,tracks:reconcileTracks(tasks,[...tracksById.values()]),inbox,dataVersion:preferredState.dataVersion};
-  const document={...advanceScheduleDocument(data,local,deviceId,now),title:preferred.title??local.title};
+  // Merging is not a fresh local edit of each imported task.
+  const baseline = {...local, data, deletedTaskIds: Object.fromEntries(deletions)};
+  const document = {
+    ...advanceScheduleDocument(data, baseline, deviceId, now),
+    title: preferred.title ?? local.title,
+    ...(local.temporary ? {temporary:true} : {}),
+  };
   return {document,stats:{totalTasks:tasks.length,addedTasks,deduplicatedTasks}};
 }

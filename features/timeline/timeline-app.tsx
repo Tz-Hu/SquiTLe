@@ -65,14 +65,14 @@ import {clampSettingsPanelWidth,migrateInteractionDefaults,storedSettingsWidth,c
 import {clampTaskColumnWidth,collapsedSummaryBounds,COLLAPSED_PROJECT_HEIGHT,PROJECT_COLUMN_WIDTH,TASK_COLUMN_DEFAULT,TASK_COLUMN_MAX,TASK_COLUMN_MIN} from "@/lib/presentation/timeline-layout";
 import {restoreWorkTypeColors,replaceWorkType,deleteWorkType,renameWorkType,renameWorkTypeColorMap} from "@/lib/domain/work-types";
 import {reconcileTracks,taskTypeForTrack,tracksFromTasks,type TaskTrack} from "@/lib/domain/tracks";
-import {createBrowserScheduleStorage,createLocalId,getOrCreateDeviceId,LEGACY_DOCUMENT_BACKUP_KEY,timelineDocumentKey,type ScheduleStorage} from "@/lib/persistence/storage";
+import {createBrowserScheduleStorage,createLocalId,getOrCreateDeviceId,LEGACY_DOCUMENT_BACKUP_KEY,TIMELINE_INDEX_KEY,timelineDocumentKey,type ScheduleStorage} from "@/lib/persistence/storage";
 import {obstaclesNearRoute} from "@/lib/presentation/connection-routing";
-import {BrowserSyncCheckpointStore,checkpointFrom,remoteRevisionChanged,syncScheduleDocument,type CloudScheduleSnapshot,type CloudRevision,type SyncResult} from "@/lib/sync/cloud-sync";
+import {BrowserSyncCheckpointStore,checkpointFrom,documentFingerprint,remoteRevisionChanged,SYNC_CHECKPOINT_KEY_PREFIX,syncScheduleDocument,type CloudScheduleSnapshot,type CloudRevision,type SyncCheckpoint,type SyncResult} from "@/lib/sync/cloud-sync";
 import {mergeScheduleDocuments} from "@/lib/sync/merge-documents";
 import {deleteCloudTimeline,loadCloudTimelines,loadSyncAccount,renameCloudTimeline,SitesScheduleStore,SyncRequestError,type SyncAccount} from "@/lib/sync/sites-sync";
 import {millisecondsUntilNextTodayMarker,todayMarkerFraction,TODAY_BAND_DAYS,restoreTodayMarkerStyle,type TodayMarkerStyle} from "@/lib/presentation/today-marker";
 import {loadWebDavConnection,NUTSTORE_WEBDAV_URL,saveWebDavConnection,validateWebDavConnection,WebDavScheduleStore,webDavCheckpointScope,type WebDavConnection} from "@/lib/sync/webdav-sync";
-import {activeTimelineId as loadActiveTimelineId,loadTimelineIndex,mergeTimelineEntries,readTimelineDocument,removeTimeline,saveTimelineIndex,setActiveTimelineId as rememberActiveTimelineId,upsertTimeline,writeTimelineDocument,type TimelineEntry} from "@/lib/persistence/timeline-library";
+import {activeTimelineId as loadActiveTimelineId,detachCloudTimelines,loadTimelineIndex,mergeTimelineEntries,readTimelineDocument,removeTimeline,saveTimelineIndex,setActiveTimelineId as rememberActiveTimelineId,upsertTimeline,writeTimelineDocument,type TimelineEntry} from "@/lib/persistence/timeline-library";
 import {copyTaskSnapshot,parseTaskClipboard,taskFromClipboard,TASK_CLIPBOARD_STORAGE_KEY,type TaskClipboardPayload} from "@/lib/domain/task-clipboard";
 import {routeAroundTasks,smoothRoute,type Point} from "@/features/timeline/dependency-routing";
 import {buildProjectRows,trackTaskForRow} from "./visible-rows";
@@ -97,6 +97,7 @@ const SYNC_PROVIDER_KEY="squitle-sync-provider";
 const SYNC_ACCOUNT_EMAIL_KEY="squitle-sync-account-email";
 const SYNC_DATA_PREFERENCE_KEY="squitle-sync-data-preference";
 const SYNC_CONFLICT_BACKUP_KEY="squitle-sync-conflict-backup";
+const SYNC_PENDING_DIRTY_KEY="squitle-sync-pending-dirty";
 const SITES_REMOTE_CHECK_INTERVAL=5_000;
 const WEBDAV_REMOTE_CHECK_INTERVAL=15_000;
 const FOLDED_PLACEHOLDER_FRACTION=1/4;
@@ -200,6 +201,44 @@ function TimelineWorkspace() {
   const syncContextRef=useRef("");
   const deviceIdRef=useRef("");
   const saveQueueRef=useRef<Promise<void>>(Promise.resolve());
+  // Page-level baseline: the document version this tab last loaded or wrote. A stored
+  // document that differs from it was written by another tab.
+  const loadedBaselineRef=useRef<{documentId:string;revision:number;fingerprint:string}|null>(null);
+  const checkpointBaselineRef=useRef(new Map<string,CloudRevision|null>());
+  const pendingLocalSaveRef=useRef(0);
+  const tabConflictRef=useRef<ScheduleDocument|null>(null);
+  const [tabConflict,setTabConflict]=useState<ScheduleDocument|null>(null);
+  const webDavPausedDocRef=useRef<string|null>(null);
+  const adoptDocument=(document:ScheduleDocument)=>{
+    scheduleDocumentRef.current=document;
+    loadedBaselineRef.current={documentId:document.documentId,revision:document.revision,fingerprint:documentFingerprint(document)};
+  };
+  const externalDocument=():ScheduleDocument|null=>{
+    const base=loadedBaselineRef.current;if(!base)return null;
+    const stored=readTimelineDocument(localStorage,base.documentId);
+    if(!stored||stored.documentId!==base.documentId)return null;
+    return stored.revision!==base.revision||documentFingerprint(stored)!==base.fingerprint?stored:null;
+  };
+  const checkpointStore=(scope:string)=>{
+    const store=new BrowserSyncCheckpointStore(localStorage,scope);
+    const remember=(documentId:string,revision:CloudRevision|null)=>checkpointBaselineRef.current.set(`${scope}|${documentId}`,revision);
+    return {
+      load:(documentId:string)=>store.load(documentId),
+      save:(checkpoint:SyncCheckpoint)=>{store.save(checkpoint);remember(checkpoint.documentId,checkpoint.serverRevision);},
+      clear:(documentId:string)=>{store.clear(documentId);remember(documentId,null);},
+      // True when another tab moved this checkpoint since this tab last read or wrote it.
+      advancedElsewhere:(documentId:string)=>{
+        const key=`${scope}|${documentId}`,stored=store.load(documentId)?.serverRevision??null;
+        const known=checkpointBaselineRef.current.has(key);const baseline=checkpointBaselineRef.current.get(key);
+        remember(documentId,stored);
+        return known&&baseline!==stored;
+      },
+    };
+  };
+  const readPendingDirty=():string[]=>{try{const value=JSON.parse(localStorage.getItem(SYNC_PENDING_DIRTY_KEY)??"[]");return Array.isArray(value)?value.filter((item):item is string=>typeof item==="string"):[];}catch{return [];}};
+  const markPendingDirty=(documentId:string)=>{const current=readPendingDirty();if(!current.includes(documentId))try{localStorage.setItem(SYNC_PENDING_DIRTY_KEY,JSON.stringify([...current,documentId]));}catch{}};
+  const clearPendingDirty=(documentId:string)=>{const current=readPendingDirty();if(current.includes(documentId))try{localStorage.setItem(SYNC_PENDING_DIRTY_KEY,JSON.stringify(current.filter(item=>item!==documentId)));}catch{}};
+  const detachCloudIndex=()=>{const next=detachCloudTimelines(loadTimelineIndex(localStorage));try{saveTimelineIndex(localStorage,next);}catch{}setTimelines(next);};
   const [zoom, setZoom] = useState<"day" | "week" | "month">("day");
   const [anchor, setAnchor] = useState(() => addDays(startOfDay(new Date()), -7));
   const [todayMarkerTime,setTodayMarkerTime]=useState(()=>new Date());
@@ -247,7 +286,6 @@ function TimelineWorkspace() {
   const [syncProvider,setSyncProvider]=useState<SyncProvider>("local");
   const [syncDataPreference,setSyncDataPreference]=useState<SyncDataPreference>(()=>{if(typeof window==="undefined")return "ask";const saved=localStorage.getItem(SYNC_DATA_PREFERENCE_KEY);return saved==="merge"||saved==="cloud"||saved==="device"?saved:"ask";});
   const [syncAccount,setSyncAccount]=useState<SyncAccount|null>(null);
-  const [syncAccountChecked,setSyncAccountChecked]=useState(false);
   const [notice, setNotice] = useState("");
   const [syncStatus,setSyncStatus]=useState<"local"|"idle"|"syncing"|"synced"|"conflict"|"error">("local");
   const [webDavEnabled,setWebDavEnabled]=useState(false);
@@ -270,39 +308,16 @@ function TimelineWorkspace() {
   const performCloudSyncRef=useRef<(silent?:boolean)=>Promise<void>>(async()=>undefined);
   useEffect(()=>{
     let active=true;
-    const requested=new URLSearchParams(window.location.search).get("sync")==="connected";
     const storedValue=localStorage.getItem(SYNC_PROVIDER_KEY);
-    const stored:SyncProvider=storedValue==="sites"||storedValue==="webdav"?storedValue:"local";
-    const hasWebDav=stored==="webdav"&&Boolean(loadWebDavConnection(localStorage));
+    // Open-source edition offers local and WebDAV only; a stored Squitle-cloud choice falls back to local.
+    if(storedValue==="sites")localStorage.removeItem(SYNC_PROVIDER_KEY);
+    const hasWebDav=storedValue==="webdav"&&Boolean(loadWebDavConnection(localStorage));
+    const restoreProvider=()=>{if(hasWebDav){setSyncProvider("webdav");setWebDavEnabled(true);setSyncStatus("idle");}};
     void loadSyncAccount().then(account=>{
       if(!active)return;
-      setSyncAccount(account);setSyncAccountChecked(true);
-      const lastBoundEmail=localStorage.getItem(SYNC_ACCOUNT_EMAIL_KEY)?.trim().toLowerCase()||"";
-      const switchedAccount=Boolean(account&&lastBoundEmail&&lastBoundEmail!==account.email.toLowerCase());
-      if(hasWebDav){
-        setSyncProvider("webdav");setWebDavEnabled(true);setSyncStatus("idle");
-      }else if(account&&(requested||stored==="sites")){
-        if(switchedAccount){
-          localStorage.removeItem(SYNC_PROVIDER_KEY);
-          setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");
-          setNotice("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。");
-        }else{
-          localStorage.setItem(SYNC_ACCOUNT_EMAIL_KEY,account.email.toLowerCase());
-          localStorage.setItem(SYNC_PROVIDER_KEY,"sites");
-          setSyncProvider("sites");setWebDavEnabled(false);setSyncStatus("idle");
-        }
-      }else if(stored==="sites"&&!account){
-        localStorage.removeItem(SYNC_PROVIDER_KEY);
-        setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");
-      }
-      if(requested){const url=new URL(window.location.href);url.searchParams.delete("sync");window.history.replaceState({},"",`${url.pathname}${url.search}${url.hash}`);}
-    }).catch(()=>{
-      if(!active)return;
-      setSyncAccountChecked(true);
-      if(hasWebDav){setSyncProvider("webdav");setWebDavEnabled(true);setSyncStatus("idle");}
-      else if(stored==="sites"){setSyncProvider("sites");setSyncStatus("error");}
-      else setSyncStatus("error");
-    });
+      setSyncAccount(account);restoreProvider();
+      if(!account&&loadTimelineIndex(localStorage).some(item=>item.cloudOnly||item.cloudBacked))detachCloudIndex();
+    }).catch(()=>{if(active)restoreProvider();});
     return()=>{active=false;};
   },[]);
   useLayoutEffect(()=>{
@@ -600,7 +615,7 @@ function TimelineWorkspace() {
       if(libraryDocument){
         const document=loadScheduleDocument(libraryDocument,deviceIdRef.current).document;
         writeTimelineDocument(localStorage,document);
-        scheduleDocumentRef.current=document;
+        adoptDocument(document);
         scheduleStorageRef.current=createBrowserScheduleStorage<unknown>(localStorage,timelineDocumentKey(document.documentId));
         rememberActiveTimelineId(localStorage,document.documentId);
         if(active){setTimelines(library);setActiveTimelineId(document.documentId);applyPersistedState(document.data);setReady(true);}return;
@@ -643,10 +658,10 @@ function TimelineWorkspace() {
       writeTimelineDocument(localStorage,document);
       const next=upsertTimeline(localStorage,{documentId:document.documentId,title:document.title||"我的 TimeLine",updatedAt:document.updatedAt,temporary:false});
       rememberActiveTimelineId(localStorage,document.documentId);
-      scheduleDocumentRef.current=document;
+      adoptDocument(document);
       scheduleStorageRef.current=createBrowserScheduleStorage<unknown>(localStorage,timelineDocumentKey(document.documentId));
       if(active){setTimelines(next);setActiveTimelineId(document.documentId);applyPersistedState(document.data);}
-    } catch(error) { console.error("Failed to restore saved timeline",error);if(active)setNotice("保存的数据未能读取，原始数据仍保留在浏览器中。"); return; }
+    } catch(error) { console.error("Failed to restore saved timeline",error);if(active)setNotice(t("保存的数据未能读取，原始数据仍保留在浏览器中。")); return; }
     if(active)setReady(true);
     })();
     return()=>{active=false;};
@@ -676,14 +691,24 @@ function TimelineWorkspace() {
     defaultTaskType, hoverSpeed, taskHoverHints, completedMode, insertionDelay, inboxCompleted,
     inboxGlass, inboxSize,
   ]);
+  const persistedStateRef=useRef(persistedState);
+  persistedStateRef.current=persistedState;
   const stateFingerprint = useMemo(() => JSON.stringify(persistedState), [persistedState]);
   useLayoutEffect(() => { renderedSyncState.current = stateFingerprint; }, [stateFingerprint]);
   syncContextRef.current=`${syncProvider === "webdav" ? webDavScope : `${syncProvider}:${syncAccount?.email.toLowerCase() ?? ""}`}:${activeTimelineId}`;
-  const preserveConflictBackup=(document:ScheduleDocument,label:"local"|"cloud")=>{
-    try{localStorage.setItem(SYNC_CONFLICT_BACKUP_KEY,JSON.stringify({savedAt:new Date().toISOString(),label,document}));}catch{}
+  // Recovery copies are keyed per document and read back: callers must not overwrite data unless this returns true.
+  const writeRecoveryBackup=(documentId:string,payload:Record<string,unknown>)=>{
+    const key=`${SYNC_CONFLICT_BACKUP_KEY}:${documentId}`;
+    try{const raw=JSON.stringify({savedAt:new Date().toISOString(),documentId,...payload});localStorage.setItem(key,raw);return localStorage.getItem(key)===raw;}catch{return false;}
   };
-  const preserveMergeBackup=(local:ScheduleDocument,cloud:ScheduleDocument)=>{
-    try{localStorage.setItem(SYNC_CONFLICT_BACKUP_KEY,JSON.stringify({savedAt:new Date().toISOString(),label:"merge",documents:{local,cloud}}));}catch{}
+  const preserveConflictBackup=(document:ScheduleDocument,label:"local"|"cloud"|"tab"):boolean=>writeRecoveryBackup(document.documentId,{label,document});
+  const preserveMergeBackup=(local:ScheduleDocument,cloud:ScheduleDocument):boolean=>writeRecoveryBackup(local.documentId,{label:"merge",documents:{local,cloud}});
+  const BACKUP_FAILED_NOTICE="无法保存恢复副本（浏览器存储空间可能不足），已中止覆盖。请先导出 JSON 备份后重试。";
+  const markCloudBacked=(documentId:string)=>{
+    if(syncProvider!=="sites")return;
+    const entry=loadTimelineIndex(localStorage).find(item=>item.documentId===documentId);
+    if(!entry||(entry.cloudBacked&&!entry.cloudOnly))return;
+    setTimelines(upsertTimeline(localStorage,{...entry,cloudOnly:false,cloudBacked:true}));
   };
   const activeCloudContext=()=>{
     if(syncProvider==="sites")return {store:new SitesScheduleStore(),scope:syncAccount?`sites:${syncAccount.email.toLowerCase()}`:"sites"};
@@ -699,36 +724,78 @@ function TimelineWorkspace() {
     if(!liveAccount){
       localStorage.removeItem(SYNC_PROVIDER_KEY);
       setSyncAccount(null);setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
-      setNotice("登录状态已失效，请重新登录后开启云同步。");
+      detachCloudIndex();
+      setNotice(t("登录状态已失效，请重新登录后开启云同步。"));
       return false;
     }
     if(liveAccount.email.toLowerCase()!==syncAccount.email.toLowerCase()){
       localStorage.removeItem(SYNC_PROVIDER_KEY);
       setSyncAccount(liveAccount);setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
-      setNotice("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。");
+      detachCloudIndex();
+      setNotice(t("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。"));
       return false;
     }
     return true;
   };
   const applyCloudDocument=async(document:ScheduleDocument,serverRevision:CloudRevision,expected:ScheduleDocument,rendered=renderedSyncState.current,scope=syncContextRef.current)=>{
     await saveQueueRef.current;
-    if(scope!==syncContextRef.current||rendered!==renderedSyncState.current||!sameSyncDocument(expected,scheduleDocumentRef.current)){
+    if(scope!==syncContextRef.current||rendered!==renderedSyncState.current||!sameSyncDocument(expected,scheduleDocumentRef.current)||externalDocument()){
       cloudSyncQueued.current=true;
       throw new Error("local_changed_during_sync");
     }
     // Synchronous local write and state handoff: no edit can interleave here.
     writeTimelineDocument(localStorage,document);
-    scheduleDocumentRef.current=document;
-    const updated=upsertTimeline(localStorage,{documentId:document.documentId,title:document.title||"我的 TimeLine",updatedAt:document.updatedAt,temporary:false,cloudBacked:syncProvider==="sites"});
+    adoptDocument(document);
+    const updated=upsertTimeline(localStorage,{documentId:document.documentId,title:document.title||"我的 TimeLine",updatedAt:document.updatedAt,temporary:false,...(syncProvider==="sites"?{cloudOnly:false,cloudBacked:true}:{})});
     setTimelines(updated);
     const context=activeCloudContext();if(!context)throw new Error("sync_provider_unavailable");
-    new BrowserSyncCheckpointStore(localStorage,context.scope).save(checkpointFrom({documentId:document.documentId,serverRevision,updatedAt:document.updatedAt,document}));
+    checkpointStore(context.scope).save(checkpointFrom({documentId:document.documentId,serverRevision,updatedAt:document.updatedAt,document}));
     applyPersistedState(document.data);
+    clearPendingDirty(document.documentId);
     setLastSyncedAt(new Date().toISOString());setSyncStatus("synced");
+  };
+  const reloadExternalDocument=(document:ScheduleDocument)=>{
+    if(cloudSyncTimer.current){clearTimeout(cloudSyncTimer.current);cloudSyncTimer.current=null;}
+    adoptDocument(document);
+    applyPersistedState(document.data);
+    setTimelines(loadTimelineIndex(localStorage));
+    setNotice(t("已载入其他标签页中的最新修改。"));
+  };
+  const openTabConflict=(document:ScheduleDocument)=>{
+    if(cloudSyncTimer.current){clearTimeout(cloudSyncTimer.current);cloudSyncTimer.current=null;}
+    tabConflictRef.current=document;setTabConflict(document);setPendingCloudChoice(null);
+    setNotice(t("这条 TimeLine 已在其他标签页修改，为避免覆盖，已暂停保存与同步。"));
+  };
+  // Another tab wrote the active document: reload when this tab has nothing unsaved, otherwise ask.
+  const handleExternalDocument=(document:ScheduleDocument)=>{
+    if(tabConflictRef.current||pendingLocalSaveRef.current>0)openTabConflict(document);
+    else reloadExternalDocument(document);
+  };
+  const resolveTabConflict=async(keep:"latest"|"mine")=>{
+    await saveQueueRef.current.catch(()=>undefined);
+    const base=loadedBaselineRef.current,current=scheduleDocumentRef.current;
+    const latest=(base&&readTimelineDocument(localStorage,base.documentId))??tabConflictRef.current;
+    if(!latest||!current)return;
+    const mine=advanceScheduleDocument(persistedStateRef.current,current,deviceIdRef.current,undefined,createLocalId);
+    if(!preserveConflictBackup(keep==="latest"?mine:latest,"tab")){setNotice(t(BACKUP_FAILED_NOTICE));return;}
+    tabConflictRef.current=null;setTabConflict(null);
+    if(keep==="latest"){reloadExternalDocument(latest);return;}
+    const next=advanceScheduleDocument(persistedStateRef.current,latest,deviceIdRef.current,undefined,createLocalId);
+    try{writeTimelineDocument(localStorage,next);}catch{setNotice(t("浏览器未能保存，请检查存储空间。"));return;}
+    adoptDocument(next);
+    const entry=loadTimelineIndex(localStorage).find(item=>item.documentId===next.documentId);
+    setTimelines(upsertTimeline(localStorage,{documentId:next.documentId,title:next.title||"我的 TimeLine",updatedAt:next.updatedAt,temporary:entry?.temporary??false}));
+    setNotice(t("已保留此标签页的版本，另一版本已保存为恢复副本。"));
+    scheduleCloudSync(150);
+  };
+  const reportBackupFailure=(result:Extract<SyncResult,{status:"initial-choice"|"conflict"}>,silent:boolean)=>{
+    setPendingCloudChoice(result);setSyncStatus("conflict");
+    if(!silent)setNotice(t(BACKUP_FAILED_NOTICE));
   };
   const performCloudSync=async(silent=false)=>{
     const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
-    if(!providerReady||!ready||!scheduleDocumentRef.current)return;
+    if(!providerReady||!ready||!scheduleDocumentRef.current||tabConflictRef.current)return;
+    if(syncProvider==="webdav"&&webDavPausedDocRef.current===scheduleDocumentRef.current.documentId&&silent)return;
     const liveIndex=loadTimelineIndex(localStorage);
     if(liveIndex.find(item=>item.documentId===scheduleDocumentRef.current?.documentId)?.temporary){
       setTimelines(liveIndex);
@@ -739,23 +806,32 @@ function TimelineWorkspace() {
     try{
       await saveQueueRef.current.catch(()=>undefined);
       const local=scheduleDocumentRef.current;if(!local)return;
+      // Never upload over a document or checkpoint another tab has advanced since this tab loaded it.
+      const external=externalDocument();
+      if(external){handleExternalDocument(external);setSyncStatus("idle");return;}
       if(!(await verifyActiveSitesAccount()))return;
       const context=activeCloudContext();if(!context)throw new Error("sync_provider_unavailable");
-      const checkpoints=new BrowserSyncCheckpointStore(localStorage,context.scope);
+      const checkpoints=checkpointStore(context.scope);
+      if(checkpoints.advancedElsewhere(local.documentId)){
+        const moved=externalDocument();
+        if(moved)handleExternalDocument(moved);else cloudSyncQueued.current=true;
+        setSyncStatus("idle");return;
+      }
       const rendered=renderedSyncState.current,scope=syncContextRef.current;
       const result=await syncScheduleDocument(local,checkpoints.load(local.documentId),context.store);
       await saveQueueRef.current;
       if(scope!==syncContextRef.current)return;
+      if(syncProvider==="webdav")webDavPausedDocRef.current=null;
       if(result.status==="remote-deleted"){
         checkpoints.clear(local.documentId);
         const updated=upsertTimeline(localStorage,{documentId:local.documentId,title:local.title||"我的 TimeLine",updatedAt:local.updatedAt,temporary:true,cloudBacked:false});
         setTimelines(updated);
         setPendingCloudChoice(null);setSyncStatus("idle");
-        setNotice("这条 TimeLine 已在其他设备从云端删除，当前副本已保留为本地临时文档。");
+        setNotice(t("这条 TimeLine 已在其他设备从云端删除，当前副本已保留为本地临时文档。"));
         return;
       }
       if(rendered!==renderedSyncState.current||!sameSyncDocument(local,scheduleDocumentRef.current)){
-        if(result.status==="uploaded"||result.status==="current")checkpoints.save(result.checkpoint);
+        if(result.status==="uploaded"||result.status==="current"){checkpoints.save(result.checkpoint);markCloudBacked(local.documentId);}
         cloudSyncQueued.current=true;return;
       }
       if(result.status==="conflict"){
@@ -764,7 +840,7 @@ function TimelineWorkspace() {
       }
       if(result.status==="initial-choice"){
         if(syncDataPreference==="merge"){
-          preserveMergeBackup(result.local,result.remote.document);
+          if(!preserveMergeBackup(result.local,result.remote.document)){reportBackupFailure(result,silent);return;}
           const merged=mergeScheduleDocuments(result.local,result.remote.document,deviceIdRef.current);
           const snapshot=await context.store.save(merged.document,result.remote.serverRevision);
           await applyCloudDocument(snapshot.document,snapshot.serverRevision,local,rendered,scope);
@@ -772,16 +848,17 @@ function TimelineWorkspace() {
           return;
         }
         if(syncDataPreference==="cloud"){
-          preserveConflictBackup(result.local,"local");
+          if(!preserveConflictBackup(result.local,"local")){reportBackupFailure(result,silent);return;}
           await applyCloudDocument(result.remote.document,result.remote.serverRevision,local,rendered,scope);
-          setPendingCloudChoice(null);setNotice("检测到云端更新，已使用云端数据；此设备原版本已保存为恢复副本。");
+          setPendingCloudChoice(null);setNotice(t("检测到云端更新，已使用云端数据；此设备原版本已保存为恢复副本。"));
           return;
         }
         if(syncDataPreference==="device"){
-          preserveConflictBackup(result.remote.document,"cloud");
+          if(!preserveConflictBackup(result.remote.document,"cloud")){reportBackupFailure(result,silent);return;}
           const snapshot=await context.store.save(result.local,result.remote.serverRevision);
-          checkpoints.save(checkpointFrom(snapshot));setPendingCloudChoice(null);setLastSyncedAt(new Date().toISOString());setSyncStatus("synced");
-          setNotice("检测到两端数据不同，已按默认设置使用此设备数据；云端原版本已保存为恢复副本。");
+          checkpoints.save(checkpointFrom(snapshot));markCloudBacked(local.documentId);clearPendingDirty(local.documentId);
+          setPendingCloudChoice(null);setLastSyncedAt(new Date().toISOString());setSyncStatus("synced");
+          setNotice(t("检测到两端数据不同，已按默认设置使用此设备数据；云端原版本已保存为恢复副本。"));
           return;
         }
         setPendingCloudChoice(result);setSyncStatus("conflict");return;
@@ -789,21 +866,24 @@ function TimelineWorkspace() {
       const checkpoint=result.checkpoint;
       if(!checkpoint)throw new Error("sync_checkpoint_missing");
       if(result.status==="downloaded")await applyCloudDocument(result.document,checkpoint.serverRevision,local,rendered,scope);
-      else{checkpoints.save(checkpoint);setLastSyncedAt(checkpoint.syncedAt);setSyncStatus("synced");}
+      else{checkpoints.save(checkpoint);markCloudBacked(local.documentId);clearPendingDirty(local.documentId);setLastSyncedAt(checkpoint.syncedAt);setSyncStatus("synced");}
     }catch(error){
       if(error instanceof Error&&error.message==="local_changed_during_sync"){setSyncStatus("idle");}
-      else if(error instanceof SyncRequestError&&error.status===401&&syncProvider==="sites"){setSyncAccount(null);setSyncProvider("local");setWebDavEnabled(false);localStorage.removeItem(SYNC_PROVIDER_KEY);setSyncStatus("local");setNotice("登录状态已失效，请重新登录后开启云同步。");}
+      else if(error instanceof SyncRequestError&&error.status===401&&syncProvider==="sites"){setSyncAccount(null);setSyncProvider("local");setWebDavEnabled(false);localStorage.removeItem(SYNC_PROVIDER_KEY);setSyncStatus("local");setNotice(t("登录状态已失效，请重新登录后开启云同步。"));}
       else if(error instanceof SyncRequestError&&error.code==="webdav_timeline_mismatch"){
+        // WebDAV holds a single timeline file: pause automatic sync for this timeline and say so once.
         setSyncStatus("error");
-        if(!silent)setNotice("WebDAV 文件属于另一条 TimeLine，请在设置中重新连接。");
+        const documentId=scheduleDocumentRef.current?.documentId??null;
+        if(!silent||webDavPausedDocRef.current!==documentId)setNotice(t("当前 WebDAV 文件绑定的是另一条 TimeLine，已暂停此 TimeLine 的自动同步。可切回原 TimeLine，或在设置中改用其他文件地址重新连接。"));
+        webDavPausedDocRef.current=documentId;
       }
-      else if(!silent&&error instanceof SyncRequestError&&error.code==="webdav_auth_failed"){setSyncStatus("error");setNotice("WebDAV 账号或应用密码不正确。");}
-      else if(!silent&&error instanceof SyncRequestError&&error.code==="webdav_invalid_document"){setSyncStatus("error");setNotice("WebDAV 文件不是有效的 Squitle 数据。");}
-      else if(!silent&&error instanceof SyncRequestError&&error.code==="webdav_version_unavailable"){setSyncStatus("error");setNotice("这个 WebDAV 服务未提供文件版本信息，无法安全同步。");}
-      else if(!silent){setSyncStatus("error");setNotice(syncProvider==="webdav"?"WebDAV 暂时无法连接，本地数据已正常保存。":"云同步暂时失败，本地数据已正常保存。");}
+      else if(!silent&&error instanceof SyncRequestError&&error.code==="webdav_auth_failed"){setSyncStatus("error");setNotice(t("WebDAV 账号或应用密码不正确。"));}
+      else if(!silent&&error instanceof SyncRequestError&&error.code==="webdav_invalid_document"){setSyncStatus("error");setNotice(t("WebDAV 文件不是有效的 Squitle 数据。"));}
+      else if(!silent&&error instanceof SyncRequestError&&error.code==="webdav_version_unavailable"){setSyncStatus("error");setNotice(t("这个 WebDAV 服务未提供文件版本信息，无法安全同步。"));}
+      else if(!silent){setSyncStatus("error");setNotice(t(syncProvider==="webdav"?"WebDAV 暂时无法连接，本地数据已正常保存。":"云同步暂时失败，本地数据已正常保存。"));}
     }finally{
       cloudSyncRunning.current=false;
-      if(cloudSyncQueued.current){cloudSyncQueued.current=false;if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);cloudSyncTimer.current=setTimeout(()=>void performCloudSyncRef.current(),400);}
+      if(cloudSyncQueued.current){cloudSyncQueued.current=false;if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);cloudSyncTimer.current=setTimeout(()=>{cloudSyncTimer.current=null;void performCloudSyncRef.current();},400);}
     }
   };
   performCloudSyncRef.current=performCloudSync;
@@ -811,28 +891,24 @@ function TimelineWorkspace() {
     const next=(value==="merge"||value==="cloud"||value==="device"?value:"ask") as SyncDataPreference;
     setSyncDataPreference(next);localStorage.setItem(SYNC_DATA_PREFERENCE_KEY,next);
   };
+  const cancelScheduledCloudSync=()=>{if(cloudSyncTimer.current){clearTimeout(cloudSyncTimer.current);cloudSyncTimer.current=null;}};
   const scheduleCloudSync=(delay=1200)=>{
     const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
     if(!providerReady)return;
-    if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
-    cloudSyncTimer.current=setTimeout(()=>void performCloudSyncRef.current(),delay);
-  };
-  const enableCloudSync=()=>{
-    if(!syncAccount){window.location.assign("/sync");return;}
-    localStorage.setItem(SYNC_ACCOUNT_EMAIL_KEY,syncAccount.email.toLowerCase());
-    localStorage.setItem(SYNC_PROVIDER_KEY,"sites");setWebDavEnabled(false);setSyncProvider("sites");setLastSyncedAt(null);setSyncStatus("idle");
+    cancelScheduledCloudSync();
+    cloudSyncTimer.current=setTimeout(()=>{cloudSyncTimer.current=null;void performCloudSyncRef.current();},delay);
   };
   const disableCloudSync=()=>{
-    if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
+    cancelScheduledCloudSync();
     localStorage.removeItem(SYNC_PROVIDER_KEY);setWebDavEnabled(false);setSyncProvider("local");setLastSyncedAt(null);setSyncStatus("local");setPendingCloudChoice(null);
   };
   const selectWebDav=()=>{
-    if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
+    cancelScheduledCloudSync();
     localStorage.removeItem(SYNC_PROVIDER_KEY);setWebDavEnabled(false);setSyncProvider("webdav");setLastSyncedAt(null);setSyncStatus("local");setPendingCloudChoice(null);
   };
   const enableWebDav = (connection:WebDavConnection) => {
     setWebDavScope(webDavCheckpointScope(connection));
-    setPendingCloudChoice(null);
+    setPendingCloudChoice(null);webDavPausedDocRef.current=null;
     saveWebDavConnection(localStorage,connection);
     localStorage.setItem(SYNC_PROVIDER_KEY,"webdav");
     setSyncProvider("webdav");setWebDavEnabled(true);setSyncStatus("idle");
@@ -848,10 +924,10 @@ function TimelineWorkspace() {
         setWebDavImport({connection,snapshot});setSyncStatus("idle");return;
       }
       enableWebDav(connection);
-      setNotice("WebDAV 已连接，正在进行首次同步。");
+      setNotice(t("WebDAV 已连接，正在进行首次同步。"));
     }catch(error){
       setSyncStatus("error");
-      setNotice(error instanceof SyncRequestError&&error.code==="webdav_auth_failed"?"WebDAV 账号或应用密码不正确。":error instanceof SyncRequestError&&error.code==="webdav_invalid_document"?"目标文件已存在，但不是有效的 Squitle 数据。":"无法连接 WebDAV，请检查地址和网络。");
+      setNotice(t(error instanceof SyncRequestError&&error.code==="webdav_auth_failed"?"WebDAV 账号或应用密码不正确。":error instanceof SyncRequestError&&error.code==="webdav_invalid_document"?"目标文件已存在，但不是有效的 Squitle 数据。":"无法连接 WebDAV，请检查地址和网络。"));
     }finally{setWebDavTesting(false);}
   };
   const chooseLocalForCloud=async()=>{
@@ -862,12 +938,13 @@ function TimelineWorkspace() {
       await saveQueueRef.current;
       if(choiceScope!==syncContextRef.current||choiceRendered!==renderedSyncState.current||!sameSyncDocument(choice.local,scheduleDocumentRef.current))throw new Error("stale_sync_choice");
       if(!(await verifyActiveSitesAccount()))return;
-      preserveConflictBackup(choice.remote.document,"cloud");setSyncStatus("syncing");
+      if(!preserveConflictBackup(choice.remote.document,"cloud")){setNotice(t(BACKUP_FAILED_NOTICE));return;}
+      setSyncStatus("syncing");
       const context=activeCloudContext();if(!context)throw new Error("sync_provider_unavailable");
       const snapshot=await context.store.save(choice.local,choice.remote.serverRevision);
-      new BrowserSyncCheckpointStore(localStorage,context.scope).save(checkpointFrom(snapshot));
-      setPendingCloudChoice(null);setLastSyncedAt(new Date().toISOString());setSyncStatus("synced");setNotice("已使用此设备的数据，云端原版本保存在浏览器恢复副本中。");
-    }catch{setSyncStatus("error");setNotice("云端数据已变化，请重新同步后再选择。");setPendingCloudChoice(null);}
+      checkpointStore(context.scope).save(checkpointFrom(snapshot));markCloudBacked(choice.local.documentId);clearPendingDirty(choice.local.documentId);
+      setPendingCloudChoice(null);setLastSyncedAt(new Date().toISOString());setSyncStatus("synced");setNotice(t("已使用此设备的数据，云端原版本保存在浏览器恢复副本中。"));
+    }catch{setSyncStatus("error");setNotice(t("云端数据已变化，请重新同步后再选择。"));setPendingCloudChoice(null);}
     finally{cloudSyncRunning.current=false;if(cloudSyncQueued.current){cloudSyncQueued.current=false;scheduleCloudSync(400);}}
   };
   const chooseCloudForLocal=async()=>{
@@ -877,10 +954,11 @@ function TimelineWorkspace() {
     try{
       await saveQueueRef.current;
       if(choiceScope!==syncContextRef.current||choiceRendered!==renderedSyncState.current||!sameSyncDocument(choice.local,scheduleDocumentRef.current))throw new Error("stale_sync_choice");
-      preserveConflictBackup(choice.local,"local");setSyncStatus("syncing");
+      if(!preserveConflictBackup(choice.local,"local")){setNotice(t(BACKUP_FAILED_NOTICE));return;}
+      setSyncStatus("syncing");
       await applyCloudDocument(choice.remote.document,choice.remote.serverRevision,choice.local,choiceRendered,choiceScope);
-      setPendingCloudChoice(null);setNotice("已使用云端数据，此设备原版本保存在浏览器恢复副本中。");
-    }catch{setSyncStatus("error");setNotice("本地数据已变化或写入失败，请重新同步后再选择。");setPendingCloudChoice(null);}
+      setPendingCloudChoice(null);setNotice(t("已使用云端数据，此设备原版本保存在浏览器恢复副本中。"));
+    }catch{setSyncStatus("error");setNotice(t("本地数据已变化或写入失败，请重新同步后再选择。"));setPendingCloudChoice(null);}
     finally{cloudSyncRunning.current=false;if(cloudSyncQueued.current){cloudSyncQueued.current=false;scheduleCloudSync(400);}}
   };
   const chooseMergeForCloud=async()=>{
@@ -891,13 +969,14 @@ function TimelineWorkspace() {
       await saveQueueRef.current;
       if(choiceScope!==syncContextRef.current||choiceRendered!==renderedSyncState.current||!sameSyncDocument(choice.local,scheduleDocumentRef.current))throw new Error("stale_sync_choice");
       if(!(await verifyActiveSitesAccount()))return;
-      preserveMergeBackup(choice.local,choice.remote.document);setSyncStatus("syncing");
+      if(!preserveMergeBackup(choice.local,choice.remote.document)){setNotice(t(BACKUP_FAILED_NOTICE));return;}
+      setSyncStatus("syncing");
       const context=activeCloudContext();if(!context)throw new Error("sync_provider_unavailable");
       const merged=mergeScheduleDocuments(choice.local,choice.remote.document,deviceIdRef.current);
       const snapshot=await context.store.save(merged.document,choice.remote.serverRevision);
       await applyCloudDocument(snapshot.document,snapshot.serverRevision,choice.local,choiceRendered,choiceScope);
       setPendingCloudChoice(null);setNotice(t("两端数据已合并：共 {0} 个事项，跳过 {1} 个重复事项。",merged.stats.totalTasks,merged.stats.deduplicatedTasks));
-    }catch{setSyncStatus("error");setNotice("云端数据已变化，请重新同步后再选择。");setPendingCloudChoice(null);}
+    }catch{setSyncStatus("error");setNotice(t("云端数据已变化，请重新同步后再选择。"));setPendingCloudChoice(null);}
     finally{cloudSyncRunning.current=false;if(cloudSyncQueued.current){cloudSyncQueued.current=false;scheduleCloudSync(400);}}
   };
   useEffect(() => {
@@ -907,22 +986,45 @@ function TimelineWorkspace() {
     const snapshot=persistedState;
     if(!localEditTracker.current.observe(snapshot,stateFingerprint))return;
     const documentId=scheduleDocumentRef.current?.documentId;
+    pendingLocalSaveRef.current+=1;
     saveQueueRef.current=saveQueueRef.current.catch(()=>undefined).then(async()=>{
       const previous=scheduleDocumentRef.current;
       if(!previous||previous.documentId!==documentId)return;
       if(JSON.stringify(sharedState(previous.data))===stateFingerprint)return;
+      // Another tab wrote this document since this tab loaded it: keep both instead of overwriting.
+      const external=externalDocument();
+      if(external||tabConflictRef.current){openTabConflict(external??tabConflictRef.current!);return;}
       const next=advanceScheduleDocument(snapshot,previous,deviceIdRef.current,undefined,createLocalId);
       await storage.save(next,previous?String(previous.revision):undefined);
-      scheduleDocumentRef.current=next;
+      adoptDocument(next);
       const entry={documentId:next.documentId,title:next.title||"我的 TimeLine",updatedAt:next.updatedAt,temporary:loadTimelineIndex(localStorage).find(item=>item.documentId===next.documentId)?.temporary??false};
       const updated=upsertTimeline(localStorage,entry);setTimelines(updated);
       scheduleCloudSync();
-    }).catch(()=>setNotice("浏览器未能保存，请检查存储空间。"));
+    }).catch(()=>setNotice(t("浏览器未能保存，请检查存储空间。"))).finally(()=>{pendingLocalSaveRef.current-=1;});
   }, [persistedState, stateFingerprint, ready, syncProvider, syncAccount, activeTimelineId]);
+  useEffect(()=>{
+    if(!ready)return;
+    const onStorage=(event:StorageEvent)=>{
+      if(event.storageArea!==localStorage)return;
+      if(event.key===TIMELINE_INDEX_KEY){setTimelines(loadTimelineIndex(localStorage));return;}
+      const documentId=scheduleDocumentRef.current?.documentId;
+      if(!documentId||!event.key)return;
+      const documentChanged=event.key===timelineDocumentKey(documentId);
+      const checkpointChanged=event.key.startsWith(SYNC_CHECKPOINT_KEY_PREFIX)&&event.key.endsWith(documentId);
+      if(!documentChanged&&!checkpointChanged)return;
+      void saveQueueRef.current.catch(()=>undefined).then(()=>{
+        if(scheduleDocumentRef.current?.documentId!==documentId)return;
+        const external=externalDocument();
+        if(external)handleExternalDocument(external);
+      });
+    };
+    window.addEventListener("storage",onStorage);
+    return()=>window.removeEventListener("storage",onStorage);
+  },[ready,activeTimelineId]);
   useEffect(()=>{
     const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
     if(ready&&providerReady)scheduleCloudSync(150);
-    return()=>{if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);};
+    return()=>{if(cloudSyncTimer.current){clearTimeout(cloudSyncTimer.current);cloudSyncTimer.current=null;}};
   },[ready,syncProvider,syncAccount,webDavEnabled,webDavScope]);
   useEffect(()=>{
     const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
@@ -935,8 +1037,10 @@ function TimelineWorkspace() {
       try{
         await saveQueueRef.current.catch(()=>undefined);
         const latest=scheduleDocumentRef.current;if(!latest)return;
-        const checkpoint=new BrowserSyncCheckpointStore(localStorage,context.scope).load(latest.documentId);
-        if(await remoteRevisionChanged(latest.documentId,checkpoint,context.store))await performCloudSyncRef.current(true);
+        if(syncProvider==="webdav"&&webDavPausedDocRef.current===latest.documentId)return;
+        const checkpoint=checkpointStore(context.scope).load(latest.documentId);
+        // Edits left unsynced when switching away must upload even if the remote revision is unchanged.
+        if(readPendingDirty().includes(latest.documentId)||await remoteRevisionChanged(latest.documentId,checkpoint,context.store))await performCloudSyncRef.current(true);
       }catch(error){if(error instanceof SyncRequestError&&error.status===401)await performCloudSyncRef.current(true);}finally{remoteCheckRunning.current=false;}
     };
     const interval=window.setInterval(()=>void check(),syncProvider==="sites"?SITES_REMOTE_CHECK_INTERVAL:WEBDAV_REMOTE_CHECK_INTERVAL);
@@ -947,12 +1051,13 @@ function TimelineWorkspace() {
       if(event.key===SYNC_ACCOUNT_EMAIL_KEY){
         const nextEmail=(event.newValue||"").trim().toLowerCase();
         if(nextEmail&&nextEmail!==syncAccount.email.toLowerCase()){
-          if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
+          cancelScheduledCloudSync();
           setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
-          setNotice("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。");
+          detachCloudIndex();
+          setNotice(t("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。"));
         }
       }else if(event.key===SYNC_PROVIDER_KEY&&event.newValue!=="sites"){
-        if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
+        cancelScheduledCloudSync();
         setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
       }
     };
@@ -1434,7 +1539,7 @@ function TimelineWorkspace() {
     if(!backup || backup.documentId!==activeTimelineId)return;
     changeSchedule(current=>restoreDeletedProject(current,backup,activeTimelineId));
     if(backup.collapsed)setCollapsedProjects(current=>new Set(current).add(backup.project.id));
-    projectDeleteBackup.current=null;setProjectUndoSeconds(0);setNotice("已撤回项目删除。");
+    projectDeleteBackup.current=null;setProjectUndoSeconds(0);setNotice(t("已撤回项目删除。"));
   };
   const shiftTask = (task: Task, days: number) => ({ ...task, start: iso(addDays(new Date(task.start + "T00:00:00"), days)), end: iso(addDays(new Date(task.end + "T00:00:00"), days)) });
   const startTaskDrag = (event:React.PointerEvent<HTMLElement>,task:Task)=>{
@@ -1472,7 +1577,7 @@ function TimelineWorkspace() {
     }
     if(cells)items=items.map(t=>t.id===task.id?shiftTask(t,cells*stepDays):t);
     if(items!==tasks){
-      if(!canPlaceItem(items,task.id,allowTaskOverlap))setNotice("该位置与其他事项重叠，已回到原位。");
+      if(!canPlaceItem(items,task.id,allowTaskOverlap))setNotice(t("该位置与其他事项重叠，已回到原位。"));
       else changeSchedule(current=>({...current,tasks:items}));
     }
     clearInsertion();
@@ -1502,7 +1607,7 @@ function TimelineWorkspace() {
     const days = resize.edge === "start" ? Math.min(snappedDays, durationDays) : Math.max(snappedDays, -durationDays);
     if(days){
       const nextTasks=tasks.map(item=>item.id!==task.id?item:resize.edge==="start"?{...item,start:iso(addDays(new Date(item.start+"T00:00:00"),days))}:{...item,end:iso(addDays(new Date(item.end+"T00:00:00"),days))});
-      if(!canPlaceItem(nextTasks,task.id,allowTaskOverlap))setNotice("该位置与其他事项重叠，已回到原位。");
+      if(!canPlaceItem(nextTasks,task.id,allowTaskOverlap))setNotice(t("该位置与其他事项重叠，已回到原位。"));
       else changeSchedule(current=>({...current,tasks:nextTasks}));
     }
     if (resize.moved || Math.abs(distance) > 4) {
@@ -1582,13 +1687,13 @@ function TimelineWorkspace() {
   },[activeTimelineId,deleteTask,removeOccurrence,edges,rememberTaskClipboard,selectedTask,t,tasks,occurrenceLookup]);
   const pasteTaskClipboard=useCallback(()=>{
     const payload=readTaskClipboard();
-    if(!payload){setNotice("没有可粘贴的事项。");return;}
+    if(!payload){setNotice(t("没有可粘贴的事项。"));return;}
     const activeAnchor=pasteAnchor?.documentId===activeTimelineId&&activeProjects.some(project=>project.id===pasteAnchor.projectId)?pasteAnchor:null;
     const selected=selectedEntry?.task;
     const projectId=activeAnchor?.projectId??selected?.projectIds.find(id=>activeProjects.some(project=>project.id===id))??payload.task.projectIds.find(id=>activeProjects.some(project=>project.id===id))??activeProjects[0]?.id;
-    if(!projectId){setNotice("请先创建项目，再粘贴事项。");return;}
+    if(!projectId){setNotice(t("请先创建项目，再粘贴事项。"));return;}
     const pasted=taskFromClipboard({payload,tasks,selectedTask:selected,anchor:activeAnchor?{start:activeAnchor.date,rowId:activeAnchor.rowId,order:activeAnchor.order}:undefined,projectId,currentDocumentId:activeTimelineId,allowOverlap:allowTaskOverlap,createId:createLocalId});
-    if(!canPlaceItem([...tasks,pasted],pasted.id,allowTaskOverlap)){setNotice("该事项与同轨道中的其他事项时间重叠。");return;}
+    if(!canPlaceItem([...tasks,pasted],pasted.id,allowTaskOverlap)){setNotice(t("该事项与同轨道中的其他事项时间重叠。"));return;}
     changeSchedule(current=>{
       const nextTasks=[...current.tasks,pasted];
       const taskIds=new Set(nextTasks.map(task=>task.id));
@@ -1660,14 +1765,14 @@ function TimelineWorkspace() {
   const moveAgendaEntry=(entry:AgendaEntry,date:string)=>{
     const nextTasks=moveEntry(tasks,entry,date);
     if(nextTasks===tasks)return;
-    if(!canPlaceItem(nextTasks,entry.seriesId,allowTaskOverlap)){setNotice("该事项与同轨道中的其他事项时间重叠。");return;}
+    if(!canPlaceItem(nextTasks,entry.seriesId,allowTaskOverlap)){setNotice(t("该事项与同轨道中的其他事项时间重叠。"));return;}
     changeSchedule(current=>({...current,tasks:nextTasks}));
     notifyUndoable(t("已改到 {0}。",format(new Date(date+"T00:00:00"),language==="en"?"MMM d":"M月d日",{locale:language==="zh"?zhCN:enUS})));
   };
   const confirmScheduleTodo=(projectId:string,date:string)=>{
     const id=scheduleTodo?.id;setScheduleTodo(null);if(!id)return;
     changeSchedule(current=>{const next=scheduleInboxAsTask(current.tasks,current.inbox,id,projectId,date,defaultTaskType);return next?{...current,...next}:current;});
-    setNotice("已排进日程。");
+    setNotice(t("已排进日程。"));
   };
   const openEdgeEditor=(edge:Dependency)=>{
     const source=tasks.find(task=>task.id===edge.source.taskId);
@@ -1809,16 +1914,23 @@ function TimelineWorkspace() {
     if(documentId===activeTimelineId)return;
     try{
       await saveQueueRef.current.catch(()=>undefined);
+      // A delayed or in-flight sync for the timeline being left would be dropped by the scope change: remember it.
+      const leaving=scheduleDocumentRef.current?.documentId;
+      // Edits held back by an unresolved tab conflict are kept as a recovery copy before leaving.
+      if(tabConflictRef.current&&scheduleDocumentRef.current&&!preserveConflictBackup(advanceScheduleDocument(persistedStateRef.current,scheduleDocumentRef.current,deviceIdRef.current,undefined,createLocalId),"tab")){setNotice(t(BACKUP_FAILED_NOTICE));return;}
+      if(leaving&&(cloudSyncTimer.current!==null||cloudSyncRunning.current||cloudSyncQueued.current)){cancelScheduledCloudSync();cloudSyncQueued.current=false;markPendingDirty(leaving);}
       let document=readTimelineDocument(localStorage,documentId);
       let cloudRevision:CloudRevision|null=null;
       if(!document&&syncAccount){const snapshot=await new SitesScheduleStore().load(documentId);if(snapshot){document=snapshot.document;cloudRevision=snapshot.serverRevision;writeTimelineDocument(localStorage,document);}}
-      if(!document){setNotice("这个 TimeLine 暂时无法打开。");return;}
-      rememberActiveTimelineId(localStorage,documentId);scheduleStorageRef.current=createBrowserScheduleStorage<unknown>(localStorage,timelineDocumentKey(documentId));scheduleDocumentRef.current=document;
+      if(!document){setNotice(t("这个 TimeLine 暂时无法打开。"));return;}
+      rememberActiveTimelineId(localStorage,documentId);scheduleStorageRef.current=createBrowserScheduleStorage<unknown>(localStorage,timelineDocumentKey(documentId));adoptDocument(document);
+      tabConflictRef.current=null;setTabConflict(null);
       const selected=loadTimelineIndex(localStorage).find(item=>item.documentId===documentId);const updated=selected?upsertTimeline(localStorage,{...selected,title:document.title||selected.title,updatedAt:document.updatedAt,cloudOnly:false,cloudBacked:selected.cloudBacked||cloudRevision!==null}):loadTimelineIndex(localStorage);
       setActiveTimelineId(documentId);setTimelines(updated);applyPersistedState(document.data);
-      if(cloudRevision!==null&&syncAccount)new BrowserSyncCheckpointStore(localStorage,`sites:${syncAccount.email.toLowerCase()}`).save(checkpointFrom({documentId,serverRevision:cloudRevision,updatedAt:document.updatedAt,document}));
-      setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);setEditing(null);setNotice(`已打开“${document.title||"我的 TimeLine"}”。`);
-    }catch{setNotice("这个 TimeLine 暂时无法打开。");}
+      if(cloudRevision!==null&&syncAccount)checkpointStore(`sites:${syncAccount.email.toLowerCase()}`).save(checkpointFrom({documentId,serverRevision:cloudRevision,updatedAt:document.updatedAt,document}));
+      setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);setEditing(null);setNotice(t("已打开“{0}”。",document.title||t("我的 TimeLine")));
+      if(readPendingDirty().includes(documentId))scheduleCloudSync(150);
+    }catch{setNotice(t("这个 TimeLine 暂时无法打开。"));}
   };
   const openWebDavTimeline = async () => {
     if (!webDavImport) return;
@@ -1830,34 +1942,36 @@ function TimelineWorkspace() {
       if (!localDocument) {
         const document = loadScheduleDocument(snapshot.document,deviceIdRef.current).document;
         writeTimelineDocument(localStorage,document);
-        new BrowserSyncCheckpointStore(localStorage,webDavCheckpointScope(connection)).save(checkpointFrom(snapshot));
+        checkpointStore(webDavCheckpointScope(connection)).save(checkpointFrom(snapshot));
       }
       const entry = localDocument ?? snapshot.document;
       upsertTimeline(localStorage,{documentId:id,title:entry.title || "我的 TimeLine",updatedAt:entry.updatedAt,temporary:false,cloudOnly:false});
       await switchTimeline(id);
       if (scheduleDocumentRef.current?.documentId === id) enableWebDav(connection);
-    } catch { setNotice("这个 TimeLine 暂时无法打开。"); }
+    } catch { setNotice(t("这个 TimeLine 暂时无法打开。")); }
   };
   const openExample=async()=>{
     await saveQueueRef.current.catch(()=>undefined);
+    if(tabConflictRef.current&&scheduleDocumentRef.current&&!preserveConflictBackup(advanceScheduleDocument(persistedStateRef.current,scheduleDocumentRef.current,deviceIdRef.current,undefined,createLocalId),"tab")){setNotice(t(BACKUP_FAILED_NOTICE));return;}
     const freshTasks=initialTasks();
     const state={...persistedState,collapsed:[],collapsedTracks:[],projects:initialProjects(),tasks:freshTasks,edges:initialEdges(),tracks:tracksFromTasks(freshTasks),inbox:[]} as PersistedState;
     const document={...advanceScheduleDocument(state,null,deviceIdRef.current,undefined,createLocalId),title:"示例 TimeLine"};
     writeTimelineDocument(localStorage,document);const next=upsertTimeline(localStorage,{documentId:document.documentId,title:document.title,updatedAt:document.updatedAt,temporary:true});rememberActiveTimelineId(localStorage,document.documentId);
-    scheduleStorageRef.current=createBrowserScheduleStorage<unknown>(localStorage,timelineDocumentKey(document.documentId));scheduleDocumentRef.current=document;setTimelines(next);setActiveTimelineId(document.documentId);applyPersistedState(document.data);setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);setEditing(null);setNotice("已打开新的示例 TimeLine，原数据未受影响。");
+    if(cloudSyncTimer.current!==null||cloudSyncRunning.current||cloudSyncQueued.current){const leaving=scheduleDocumentRef.current?.documentId;cancelScheduledCloudSync();cloudSyncQueued.current=false;if(leaving)markPendingDirty(leaving);}
+    scheduleStorageRef.current=createBrowserScheduleStorage<unknown>(localStorage,timelineDocumentKey(document.documentId));adoptDocument(document);tabConflictRef.current=null;setTabConflict(null);setTimelines(next);setActiveTimelineId(document.documentId);applyPersistedState(document.data);setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);setEditing(null);setNotice(t("已打开新的示例 TimeLine，原数据未受影响。"));
   };
+  // Open-source edition: keeping a temporary timeline promotes it locally; WebDAV then syncs it as usual.
   const keepCurrentTimeline=async()=>{
-    if(!syncAccount){window.location.assign("/sync");return;}
-    try{
-      await saveQueueRef.current.catch(()=>undefined);const document=scheduleDocumentRef.current;if(!document)return;
-      setSyncStatus("syncing");const snapshot=await new SitesScheduleStore().save(document,null);new BrowserSyncCheckpointStore(localStorage,`sites:${syncAccount.email.toLowerCase()}`).save(checkpointFrom(snapshot));
-      const updated=upsertTimeline(localStorage,{documentId:document.documentId,title:document.title||"示例 TimeLine",updatedAt:snapshot.updatedAt,temporary:false,cloudBacked:true});setTimelines(updated);localStorage.setItem(SYNC_PROVIDER_KEY,"sites");setWebDavEnabled(false);setSyncProvider("sites");setLastSyncedAt(snapshot.updatedAt);setSyncStatus("synced");setNotice("这个 TimeLine 已保存到你的账号。");
-    }catch(error){setSyncStatus("error");setNotice(error instanceof SyncRequestError&&error.code==="revision_conflict"?"这个 TimeLine 已存在，请刷新后重试。":"暂时无法保存到账号，本地内容仍然保留。");}
+    await saveQueueRef.current.catch(()=>undefined);const document=scheduleDocumentRef.current;if(!document)return;
+    const entry=loadTimelineIndex(localStorage).find(item=>item.documentId===document.documentId);
+    setTimelines(upsertTimeline(localStorage,{documentId:document.documentId,title:entry?.title||document.title||"示例 TimeLine",updatedAt:document.updatedAt,temporary:false}));
+    setNotice(t(syncProvider==="webdav"?"已保留此 TimeLine，将按当前 WebDAV 设置同步。":"已保留此 TimeLine，数据保存在此浏览器。"));
+    if(syncProvider==="webdav")scheduleCloudSync(150);
   };
   const commitTimelineRename=async(entry:TimelineEntry)=>{
     const title=(timelineDrafts[entry.documentId]??entry.title).trim().slice(0,80);
-    if(!title){setNotice("TimeLine 名称不能为空。");return;}
-    if(timelines.some(item=>item.documentId!==entry.documentId&&item.title.toLocaleLowerCase()===title.toLocaleLowerCase())){setNotice("这个 TimeLine 名称已经存在。");return;}
+    if(!title){setNotice(t("TimeLine 名称不能为空。"));return;}
+    if(timelines.some(item=>item.documentId!==entry.documentId&&item.title.toLocaleLowerCase()===title.toLocaleLowerCase())){setNotice(t("这个 TimeLine 名称已经存在。"));return;}
     try{
       await saveQueueRef.current.catch(()=>undefined);
       let updatedAt=new Date().toISOString();
@@ -1867,25 +1981,26 @@ function TimelineWorkspace() {
       if(document){
         const renamed={...document,title};
         writeTimelineDocument(localStorage,renamed);
-        if(scheduleDocumentRef.current?.documentId===entry.documentId)scheduleDocumentRef.current=renamed;
+        if(scheduleDocumentRef.current?.documentId===entry.documentId)adoptDocument(renamed);
       }
       const updated=upsertTimeline(localStorage,{...entry,title,updatedAt});setTimelines(updated);setTimelineDrafts(current=>{const next={...current};delete next[entry.documentId];return next;});
       if(entry.documentId===activeTimelineId&&syncProvider==="sites")scheduleCloudSync(100);
-      setNotice("TimeLine 已重命名。");
-    }catch{setNotice("暂时无法重命名这个 TimeLine。");}
+      setNotice(t("TimeLine 已重命名。"));
+    }catch{setNotice(t("暂时无法重命名这个 TimeLine。"));}
   };
   const confirmTimelineDelete=async()=>{
     const entry=pendingTimelineDelete;if(!entry)return;
-    if(timelines.length<=1){setPendingTimelineDelete(null);setNotice("至少需要保留一个 TimeLine。");return;}
+    if(timelines.length<=1){setPendingTimelineDelete(null);setNotice(t("至少需要保留一个 TimeLine。"));return;}
     try{
-      if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
+      cancelScheduledCloudSync();
       await saveQueueRef.current.catch(()=>undefined);
       if(syncAccount&&entry.cloudBacked)await deleteCloudTimeline(entry.documentId);
+      clearPendingDirty(entry.documentId);
       const remaining=removeTimeline(localStorage,entry.documentId);localStorage.removeItem(timelineDocumentKey(entry.documentId));setTimelines(remaining);setPendingTimelineDelete(null);
       setTimelineDrafts(current=>{const next={...current};delete next[entry.documentId];return next;});
       if(entry.documentId===activeTimelineId&&remaining[0])await switchTimeline(remaining[0].documentId);
-      setNotice(`已删除“${entry.title}”。`);
-    }catch(error){setPendingTimelineDelete(null);setNotice(error instanceof SyncRequestError&&error.code==="last_timeline"?"云端至少需要保留一个 TimeLine。":"暂时无法删除这个 TimeLine。");}
+      setNotice(t("已删除“{0}”。",entry.title));
+    }catch(error){setPendingTimelineDelete(null);setNotice(t(error instanceof SyncRequestError&&error.code==="last_timeline"?"云端至少需要保留一个 TimeLine。":"暂时无法删除这个 TimeLine。"));}
   };
   const displayGeometry = (task: Task) => {
     const activeResize = resize?.id === task.id ? resize : null;
@@ -2089,8 +2204,8 @@ function TimelineWorkspace() {
         const source=current.movingEnd==="source"?current.target:current.source;
         const edge:Dependency={id:current.edgeId??createLocalId(),source,target:current.movingEnd==="source"?current.source:current.target,outputIds:previousEdge?.source.taskId===source.taskId?[...(previousEdge.outputIds??[])]:[]};
         const otherEdges=edges.filter(item=>item.id!==current.edgeId);
-        if(hasCycle([...otherEdges,edge]))setNotice("这条连线会形成循环依赖，请选择其他事项。");
-        else if(otherEdges.some(item=>dependencyPairKey(item)===dependencyPairKey(edge)))setNotice("这两个节点已经连接。");
+        if(hasCycle([...otherEdges,edge]))setNotice(t("这条连线会形成循环依赖，请选择其他事项。"));
+        else if(otherEdges.some(item=>dependencyPairKey(item)===dependencyPairKey(edge)))setNotice(t("这两个节点已经连接。"));
         else {changeSchedule(state=>{
           if(current.edgeId){
             const existing=state.edges.find(item=>item.id===current.edgeId);
@@ -2288,7 +2403,7 @@ function TimelineWorkspace() {
     if((entry?.task.start??item.date)===date)return;
     if(entry){
       const nextTasks=moveEntry(tasks,entry,date);
-      if(!canPlaceItem(nextTasks,entry.seriesId,allowTaskOverlap)){setNotice("该位置与其他事项重叠，已回到原位。");return;}
+      if(!canPlaceItem(nextTasks,entry.seriesId,allowTaskOverlap)){setNotice(t("该位置与其他事项重叠，已回到原位。"));return;}
       changeSchedule(current=>({...current,tasks:nextTasks}));
     }else changeSchedule(current=>({...current,inbox:current.inbox.map(entry=>entry.id===id?{...entry,date}:entry)}));
     notifyUndoable("已加入当日待办。");
@@ -2296,7 +2411,7 @@ function TimelineWorkspace() {
   const placeTodoInTimeline=(id:string,date:string,destination:RowDestination)=>{
     const item=todoItems.find(entry=>entry.id===id);if(!item)return;
     const result=placeTodoOnRow(tasks,item,entryForTodo(item),date,destination,defaultTaskType,allowTaskOverlap,createLocalId());
-    if(!result){setNotice("该位置与其他事项重叠，已回到原位。");return;}
+    if(!result){setNotice(t("该位置与其他事项重叠，已回到原位。"));return;}
     if(result.tasks===tasks)return;
     changeSchedule(current=>({...current,tasks:result.tasks,inbox:item.taskId?current.inbox:current.inbox.filter(entry=>entry.id!==id)}));
     notifyUndoable(result.detached?"已从重复系列拆为独立事项并移动到新行。":item.taskId?"已移动事项。":"已在该行建立一日事项。");
@@ -2354,23 +2469,23 @@ function TimelineWorkspace() {
       const next=[...current.tasks];next.splice(Math.min(backup.index,next.length),0,backup.task);
       const trackIds=new Set(current.tracks.map(track=>track.id));return {...current,tasks:next,tracks:backup.track&&!trackIds.has(backup.track.id)?[...current.tracks,backup.track]:current.tracks,edges:uniqueDependencies([...current.edges,...backup.edges])};
     });
-    setNotice("已撤回删除。");
+    setNotice(t("已撤回删除。"));
   };
   const timelineTitle="TimeLine";
   const currentTimeline=timelines.find(item=>item.documentId===activeTimelineId);
   const inboxTitle="TodoList";
   const addWorkType=(selectForEditing=false)=>{
-    const name=customTypeName.trim().slice(0,24);if(!name){setNotice("请输入工作类型名称。");return;}
-    if(colors[name]){setNotice("这个工作类型已经存在。");return;}
+    const name=customTypeName.trim().slice(0,24);if(!name){setNotice(t("请输入工作类型名称。"));return;}
+    if(colors[name]){setNotice(t("这个工作类型已经存在。"));return;}
     setColors(current=>({...current,[name]:customTypeColor}));
     if(selectForEditing&&editing)setEditing({...editing,type:name});
-    setCustomTypeName("");setCustomTypeOpen(false);setNotice("工作类型已添加。");
+    setCustomTypeName("");setCustomTypeOpen(false);setNotice(t("工作类型已添加。"));
   };
   const commitWorkTypeRename=(from:string,requestedName:string)=>{
     const result=renameWorkType(colors,from,requestedName);
     setWorkTypeDrafts(current=>{const next={...current};delete next[from];return next;});
-    if(result.error==="empty"){setNotice("工作类型名称不能为空。");return;}
-    if(result.error==="duplicate"){setNotice("这个工作类型已经存在。");return;}
+    if(result.error==="empty"){setNotice(t("工作类型名称不能为空。"));return;}
+    if(result.error==="duplicate"){setNotice(t("这个工作类型已经存在。"));return;}
     if(!result.renamed)return;
     const name=result.name;
     changeSchedule(current=>({...current,tasks:replaceWorkType(current.tasks,from,name),tracks:replaceWorkType(current.tracks,from,name)}));
@@ -2385,7 +2500,7 @@ function TimelineWorkspace() {
       appearance:current.appearance?{...current.appearance,colors:renameWorkTypeColorMap(current.appearance.colors,from,name)}:current.appearance,
     }));
     setCustomColorPresets(current=>current.map(preset=>({...preset,categories:renameWorkTypeColorMap(preset.categories,from,name)})));
-    setNotice("工作类型名称已更新。");
+    setNotice(t("工作类型名称已更新。"));
   };
   const confirmWorkTypeDelete=()=>{
     const name=pendingWorkTypeDelete;if(!name)return;
@@ -2409,19 +2524,19 @@ function TimelineWorkspace() {
   };
   const saveCategoryDefault=()=>{
     const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,pinTodayProjects,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted}:{theme,inboxGlass,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
-    setPersonalDefaults(current=>({...current,[settingsCategory]:value} as PersonalDefaults));setNotice("当前选项已设为个人默认。");
+    setPersonalDefaults(current=>({...current,[settingsCategory]:value} as PersonalDefaults));setNotice(t("当前选项已设为个人默认。"));
   };
   const applyColorPreset=(preset:ColorPreset)=>{setPrimaryColor(preset.primary);setColors(current=>{const palette=Object.values(preset.categories);return Object.fromEntries(Object.keys(current).map((name,index)=>[name,preset.categories[name]??palette[index%palette.length]??fallbackColor]));});setTablePalettes(current=>({...current,[preset.mode]:{...preset.table}}));if(theme!==preset.mode)setTheme(preset.mode);};
   const saveColorPreset=()=>{
     const requestedName=presetName.trim();
     setCustomColorPresets(current=>{const name=requestedName||nextCustomPresetName(current,language==="zh"?"自定义":"Custom");const existing=current.find(item=>item.mode===resolvedTheme&&item.name.toLocaleLowerCase()===name.toLocaleLowerCase());const saved:ColorPreset={id:existing?.id??createLocalId(),name,mode:resolvedTheme,primary:primaryColor,categories:{...colors},table:{...tablePalettes[resolvedTheme]}};return existing?current.map(item=>item.id===existing.id?saved:item):[...current,saved];});
-    setPresetName("");setNotice("颜色预设已保存。");
+    setPresetName("");setNotice(t("颜色预设已保存。"));
   };
   const exportJson=()=>{
     const contents=JSON.stringify(createBackup(persistedState),null,2);
     const blob=new Blob([contents],{type:"application/json"});
     const url=URL.createObjectURL(blob);const link=document.createElement("a");link.href=url;link.download=backupFilename();link.click();URL.revokeObjectURL(url);
-    setNotice("JSON 备份已导出。");
+    setNotice(t("JSON 备份已导出。"));
   };
   const chooseJsonImport=()=>importInputRef.current?.click();
   const readJsonImport=async(event:React.ChangeEvent<HTMLInputElement>)=>{
@@ -2430,12 +2545,12 @@ function TimelineWorkspace() {
       const text=await file.text();
       setPendingImport({name:file.name,state:parseBackup(text)});
     }
-    catch(error){setNotice(error instanceof Error&&error.message==="future_backup"?"备份版本高于当前应用，请先更新应用。":"无法读取这个备份文件。");}
+    catch(error){setNotice(t(error instanceof Error&&error.message==="future_backup"?"备份版本高于当前应用，请先更新应用。":"无法读取这个备份文件。"));}
   };
   const confirmJsonImport=()=>{
     if(!pendingImport)return;
     try{localStorage.setItem("research-gantt-before-import",JSON.stringify(createBackup(persistedState)));}catch{}
-    applyPersistedState(pendingImport.state,"edit");setPendingImport(null);setSelectedTask(null);setSelectedEdge(null);setEditing(null);setNotice("数据已导入并迁移到最新版本。");
+    applyPersistedState(pendingImport.state,"edit");setPendingImport(null);setSelectedTask(null);setSelectedEdge(null);setEditing(null);setNotice(t("数据已导入并迁移到最新版本。"));
   };
   const resetAllSettings=()=>{(["general","timeline","tasks","links","inbox","appearance"] as const).forEach(resetSettings);};
   const onInboxSizeChange=useCallback((size:{width:number;height:number})=>setInboxSize(size),[]);
@@ -2444,7 +2559,7 @@ function TimelineWorkspace() {
   const workspaceInset=wideScreen&&settingsOpen?`${effectiveSettingsWidth+16}px`:
     (taskPanelMode&&editing)||(panelMode&&newProjectOpen)?"376px":"0px";
   const syncSettingsPanel=<>
-            <div className="setting-row"><div><strong>{t("同步方式")}</strong><p>{t("本地保存始终开启；启用云端后，修改会自动同步到自己的其他设备。")}</p></div><Tabs value={syncProvider} onValueChange={value=>value==="sites"?enableCloudSync():value==="webdav"?selectWebDav():disableCloudSync()}><TabsList><TabsTrigger value="local">{t("仅本地")}</TabsTrigger><TabsTrigger value="sites">{t("Squitle 云端")}</TabsTrigger><TabsTrigger value="webdav">WebDAV</TabsTrigger></TabsList></Tabs></div>
+            <div className="setting-row"><div><strong>{t("同步方式")}</strong><p>{t("本地保存始终开启；启用云端后，修改会自动同步到自己的其他设备。")}</p></div><Tabs value={syncProvider} onValueChange={value=>value==="webdav"?selectWebDav():disableCloudSync()}><TabsList><TabsTrigger value="local">{t("仅本地")}</TabsTrigger><TabsTrigger value="webdav">{t("WebDAV / 坚果云")}</TabsTrigger></TabsList></Tabs></div>
             {syncProvider!=="local"&&<div className="setting-row"><div><strong>{t("默认数据源")}</strong><p>{t("首次连接时按此选项处理；两端同时修改时会保留双方版本并询问，避免覆盖新编辑。")}</p></div><Tabs value={syncDataPreference} onValueChange={rememberSyncDataPreference}><TabsList><TabsTrigger value="ask">{t("每次询问")}</TabsTrigger><TabsTrigger value="merge">{t("自动合并")}</TabsTrigger><TabsTrigger value="cloud">{t("优先云端")}</TabsTrigger><TabsTrigger value="device">{t("优先此设备")}</TabsTrigger></TabsList></Tabs></div>}
             {syncProvider==="webdav"&&<fieldset className="settings-section"><legend>{t("WebDAV 连接")}</legend>
               <div className="setting-row"><div><strong>{t("服务")}</strong></div><Tabs value={webDavService} onValueChange={value=>{const service=value as typeof webDavService;setWebDavService(service);if(service==="nutstore")setWebDavUrl(NUTSTORE_WEBDAV_URL);}}><TabsList><TabsTrigger value="nutstore">{t("坚果云")}</TabsTrigger><TabsTrigger value="custom">{t("其他 WebDAV")}</TabsTrigger></TabsList></Tabs></div>
@@ -2454,7 +2569,6 @@ function TimelineWorkspace() {
               <div className="setting-row"><p className="meta">{t("连接信息只保存在当前浏览器，不写入 Squitle 云数据库。同步请求由 Squitle 后端临时转发。")}</p><Button variant="outline" disabled={webDavTesting} onClick={()=>void connectWebDav()}>{webDavTesting?<RefreshCw className="size-4 animate-spin"/>:<Link2 className="size-4"/>}{t(webDavEnabled?"重新连接":"连接并启用")}</Button></div>
             </fieldset>}
             {syncProvider==="webdav"&&!webDavEnabled&&<p className="meta">{t("无需登录 Squitle 账号，填写连接信息后点击“连接并启用”即可同步；WebDAV 数据由你的 WebDAV 账号控制。")}</p>}
-            {syncProvider!=="webdav"&&(!syncAccountChecked?<p className="meta">{t("正在检查登录状态…")}</p>:!syncAccount?<div className="setting-row"><div><strong>{t("登录后开启")}</strong><p>{t("不启用同步时无需账号；开启后，每个账号只读取自己的数据。")}</p></div><Button asChild><a href="/sync">{t("邮箱验证码登录")}</a></Button></div>:<div className="setting-row"><div><strong>{t("同步账号")}</strong><p>{syncAccount.email}</p></div><Button variant="outline" asChild><a href="/sync/signout">{t("退出登录")}</a></Button></div>)}
             {((syncProvider==="webdav"&&webDavEnabled)||(syncProvider==="sites"&&Boolean(syncAccount)))&&<div className="setting-row"><div><strong>{t("同步状态")}</strong><p>{lastSyncedAt?t("上次同步：{0}",new Date(lastSyncedAt).toLocaleString(language==="zh"?"zh-CN":"en-US")):t("尚未完成首次同步")}</p></div><Button variant="outline" disabled={syncStatus==="syncing"} onClick={()=>void performCloudSync()}><RefreshCw className={`size-4 ${syncStatus==="syncing"?"animate-spin":""}`}/>{t(syncStatus==="syncing"?"正在同步":"立即同步")}</Button></div>}
             <div className="setting-row"><div><strong>{t("数据存储")}</strong><p>{t("导出或导入当前排期的 JSON 备份文件。")}</p></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={chooseJsonImport}><Upload className="size-4"/>{t("导入 JSON")}</Button><Button variant="outline" onClick={exportJson}><Download className="size-4"/>{t("导出当前")}</Button></div></div>
             <fieldset className="settings-section"><legend>{t("TimeLine 管理")}</legend><div className="timeline-manager-list">{timelines.map(entry=><div key={entry.documentId} className="timeline-manager-row" data-active={entry.documentId===activeTimelineId||undefined}><Button type="button" size="sm" variant={entry.documentId===activeTimelineId?"secondary":"outline"} onClick={()=>void switchTimeline(entry.documentId)} disabled={entry.documentId===activeTimelineId}>{t(entry.documentId===activeTimelineId?"当前":"打开")}</Button><Input data-enter-action="local" maxLength={80} value={timelineDrafts[entry.documentId]??entry.title} onChange={event=>setTimelineDrafts(current=>({...current,[entry.documentId]:event.target.value}))} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void commitTimelineRename(entry);}}} aria-label={t("TimeLine 名称")}/><Button type="button" size="icon" variant="ghost" aria-label={t("保存名称")} onClick={()=>void commitTimelineRename(entry)}><Check className="size-4"/></Button><Button type="button" size="icon" variant="ghost" className="text-[var(--destructive)]" aria-label={t("删除 TimeLine：{0}",entry.title)} disabled={timelines.length<=1} onClick={()=>setPendingTimelineDelete(entry)}><Trash2 className="size-4"/></Button></div>)}</div><p className="meta">{t("选择要编辑的 TimeLine；名称会随云同步保存。至少保留一个 TimeLine。")}</p></fieldset>
@@ -2509,7 +2623,7 @@ function TimelineWorkspace() {
         <ProjectFilterMenu projects={activeProjects} filter={projectFilter} onToggle={id=>{
           projectFilter.toggle(id);setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);
         }} onToggleAll={()=>{projectFilter.toggleAll();setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);}}/>
-        {currentTimeline?.temporary&&<Button size="sm" variant="outline" onClick={()=>void keepCurrentTimeline()}>{syncAccount?t("保留此 TimeLine"):t("登录后保留")}</Button>}
+        {currentTimeline?.temporary&&<Button size="sm" variant="outline" onClick={()=>void keepCurrentTimeline()}>{t("保留此 TimeLine")}</Button>}
         <div className="date-navigation" role="group" aria-label={t("日期导航")}>
           <Button variant="ghost" size="icon" onClick={()=>setAnchor(addDays(anchor,zoom==="day"?-7:-28))} aria-label={t("上一段")}><ChevronLeft/></Button>
           <Button variant="ghost" onClick={()=>focusDate(new Date(),7)}>{t("今天")}</Button>
@@ -2528,7 +2642,7 @@ function TimelineWorkspace() {
       selected={mobileDate} onSelect={setMobileDate} onToggleDone={setAgendaEntryDone} onMove={moveAgendaEntry} onEdit={openAgendaEntry} onDelete={deleteAgendaEntry}
       onCreateTask={(projectId,origin,date)=>addTaskToProject(projectId,origin,date,undefined,true)} onCreateProject={openNewProject} onEditProject={openRenameProject}
       timelines={timelines} activeTimelineId={activeTimelineId} onSwitchTimeline={documentId=>void switchTimeline(documentId)}
-      keepTimeline={currentTimeline?.temporary?{label:syncAccount?t("保留此 TimeLine"):t("登录后保留"),onKeep:()=>void keepCurrentTimeline()}:undefined}
+      keepTimeline={currentTimeline?.temporary?{label:t("保留此 TimeLine"),onKeep:()=>void keepCurrentTimeline()}:undefined}
       sync={{label:syncStatusLabel,state:syncProvider==="local"?"local":syncStatus,cloud:syncProvider==="sites",onOpen:openSyncSettings}}
       todoTitle={inboxTitle} todoCount={todoItems.filter(item=>!item.done).length}
       todo={<InboxPanel key={activeTimelineId} today={todayKey} embedded onSchedule={setScheduleTodo} items={todoItems} defaultKind={inboxKind} sort={inboxSort} collapsed={false} title={inboxTitle} size={inboxSize} glass={inboxGlass} completedVisibility={inboxCompleted} onSortChange={setInboxSort} onCollapse={setInboxCollapsed} onSizeChange={onInboxSizeChange} onChange={updateTodoItems} onDelete={deleteTodoItem} onRequestOccurrenceDelete={requestOccurrenceDelete} onUndoDelete={undoTodoDelete} onDrag={()=>undefined}/>}
@@ -2771,7 +2885,7 @@ function TimelineWorkspace() {
           ) : <><span className="text-sm font-medium">{t("备忘")}</span><span className="editor-detail-preview">{editing.memo}</span></>}<ChevronDown className="size-4 transition-transform group-data-[state=open]:rotate-180"/></CollapsibleTrigger><TooltipProvider><Tooltip><TooltipTrigger asChild><button type="button" className="memo-info size-7" aria-label={t("备忘填写说明")}><CircleHelp className="size-4"/></button></TooltipTrigger><TooltipContent className="memo-help"><strong>{t("需要做什么/怎么样算结束/交付是什么？")}</strong><span>{t("可粘贴网页链接或本地文件路径；本地跳转受浏览器权限限制，无法打开时可复制路径。")}</span></TooltipContent></Tooltip></TooltipProvider></div>
         <CollapsibleContent className="overflow-hidden px-3 pb-3 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
           <Textarea value={editing.memo??""} onChange={event=>setEditing({...editing,memo:event.target.value})} placeholder={t("输入备忘…")} className="min-h-28 resize-y"/>
-          {extractMemoLinks(editing.memo??"").length>0&&<div className="mt-2 grid gap-1">{extractMemoLinks(editing.memo??"").map(link=><div key={link.href} className="flex min-w-0 items-center gap-1.5 text-xs"><a href={link.href} target="_blank" rel="noreferrer" className="min-w-0 truncate text-[var(--primary)] underline-offset-2 hover:underline"><ExternalLink className="mr-1 inline size-3"/>{link.label}</a>{link.local&&<Button type="button" variant="ghost" size="icon" className="size-7 shrink-0" title={t("复制路径")} onClick={async()=>{await navigator.clipboard.writeText(link.label);setNotice("已复制路径。");}}><Copy className="size-3"/></Button>}</div>)}</div>}
+          {extractMemoLinks(editing.memo??"").length>0&&<div className="mt-2 grid gap-1">{extractMemoLinks(editing.memo??"").map(link=><div key={link.href} className="flex min-w-0 items-center gap-1.5 text-xs"><a href={link.href} target="_blank" rel="noreferrer" className="min-w-0 truncate text-[var(--primary)] underline-offset-2 hover:underline"><ExternalLink className="mr-1 inline size-3"/>{link.label}</a>{link.local&&<Button type="button" variant="ghost" size="icon" className="size-7 shrink-0" title={t("复制路径")} onClick={async()=>{await navigator.clipboard.writeText(link.label);setNotice(t("已复制路径。"));}}><Copy className="size-3"/></Button>}</div>)}</div>}
         </CollapsibleContent>
       </Collapsible>
       <Collapsible key={`${editing.id||"new"}-outputs`} defaultOpen={false} className="editor-detail group">
@@ -2865,7 +2979,7 @@ function TimelineWorkspace() {
         </DialogHeader>
         <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 text-sm">
           <a href={`mailto:${feedbackEmail}`} className="select-text truncate font-medium text-[var(--foreground)] underline-offset-4 hover:underline">{feedbackEmail}</a>
-          <Button type="button" size="sm" variant="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(feedbackEmail);setNotice("已复制反馈邮箱。");}catch{setNotice("复制失败，请手动选中复制。");}}}><Copy className="size-3.5"/>{t("复制邮箱")}</Button>
+          <Button type="button" size="sm" variant="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(feedbackEmail);setNotice(t("已复制反馈邮箱。"));}catch{setNotice(t("复制失败，请手动选中复制。"));}}}><Copy className="size-3.5"/>{t("复制邮箱")}</Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -2969,6 +3083,7 @@ function TimelineWorkspace() {
       </AlertDialogFooter></AlertDialogContent>
     </AlertDialog>
     <AlertDialog open={!!pendingCloudChoice} onOpenChange={open=>{if(!open)setPendingCloudChoice(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t(pendingCloudChoice?.status==="conflict"?"检测到两端都发生了修改":"选择首次同步使用的数据")}</AlertDialogTitle><AlertDialogDescription>{t(pendingCloudChoice?.status==="conflict"?"此设备和云端从上次同步后都发生了变化。你可以合并两端，或选择保留一个版本；合并前的两份数据都会保存在当前浏览器中。":"云端已有另一份数据。你可以合并两端，或用其中一个版本覆盖另一个；合并会跳过重复事项并保存两份原始数据。")}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("稍后处理")}</AlertDialogCancel><Button variant="outline" onClick={()=>void chooseMergeForCloud()}>{t("合并两端数据")}</Button><Button variant="outline" onClick={()=>void chooseCloudForLocal()}>{t("使用云端数据")}</Button><AlertDialogAction onClick={()=>void chooseLocalForCloud()}>{t("使用此设备数据")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+    <AlertDialog open={!!tabConflict}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("这条 TimeLine 已在其他标签页修改")}</AlertDialogTitle><AlertDialogDescription>{t("为避免互相覆盖，此标签页已暂停保存与同步。请选择保留的版本，另一版本会保存为浏览器恢复副本。")}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={()=>void resolveTabConflict("mine")}>{t("保留此标签页的修改")}</Button><AlertDialogAction onClick={()=>void resolveTabConflict("latest")}>{t("载入最新版本")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     <AlertDialog open={!!pendingTimelineDelete} onOpenChange={open=>{if(!open)setPendingTimelineDelete(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("删除 TimeLine“{0}”？",pendingTimelineDelete?.title??"")}</AlertDialogTitle><AlertDialogDescription>{t("其中的项目、事项、连线和 TodoList 内容都会删除；若已保存到账号，也会从云端删除。此操作无法撤回。")}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction className="bg-[var(--destructive)] text-white hover:bg-[var(--destructive)]/90" onClick={()=>void confirmTimelineDelete()}>{t("确认删除")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     <AlertDialog open={!!pendingImport} onOpenChange={open=>{if(!open)setPendingImport(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("导入并覆盖当前数据？")}</AlertDialogTitle><AlertDialogDescription>{t("将使用 {0} 中的项目、事项和设置覆盖当前浏览器数据。导入前会在此浏览器保留一份临时恢复副本。",pendingImport?.name??"")}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction onClick={confirmJsonImport}>{t("继续导入")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     <AlertDialog open={!!pendingWorkTypeDelete} onOpenChange={open=>{if(!open)setPendingWorkTypeDelete(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("删除工作类型“{0}”？",t(pendingWorkTypeDelete??""))}</AlertDialogTitle><AlertDialogDescription>{t("使用此类型的事项将统一改为“{0}”，日期、状态和关系保持不变。",t(workTypes.find(type=>type!==pendingWorkTypeDelete)??fallbackType))}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction className="bg-[var(--destructive)] text-white hover:bg-[var(--destructive)]/90" onClick={confirmWorkTypeDelete}>{t("删除工作类型")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>

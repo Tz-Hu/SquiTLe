@@ -29,7 +29,7 @@ test('idle second device downloads Mac edits without uploading',async()=>{
   const idle=advanceScheduleDocument({...state,settingsWidth:900},doc,'idle');
   const result=await syncScheduleDocument(idle,checkpointFrom(initial),{async load(){return {...initial,serverRevision:2,document:remoteDoc}},async save(){throw Error('idle device uploaded')}});
   assert.equal(result.status,'downloaded');
-  if(result.status==='downloaded')assert.deepEqual(result.document.data.tasks,[{id:'t',title:'Mac new'}]);
+  if(result.status==='downloaded')assert.deepEqual(result.document.data.tasks,[{id:'t',title:'Mac new',updatedAt:remoteDoc.updatedAt}]);
 });
 test('delayed download cannot apply over edits made while request is pending',async()=>{
   const doc=base();let current=doc;
@@ -43,5 +43,5 @@ test('delayed download cannot apply over edits made while request is pending',as
   assert.equal(sameSyncDocument(doc,current),false);
   assert.equal(sameSyncDocument(doc,{...doc,documentId:'other-timeline'}),false);
   assert.equal(sameSyncDocument(doc,structuredClone(doc)),true);
-  assert.deepEqual(current.data.tasks,[{id:'t',title:'during request'}]);
+  assert.deepEqual(current.data.tasks,[{id:'t',title:'during request',updatedAt:current.updatedAt}]);
 });

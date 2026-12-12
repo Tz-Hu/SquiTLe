@@ -8,4 +8,5 @@ const NOT_CONFIGURED = () =>
 
 export async function GET() { return NOT_CONFIGURED(); }
 export async function PUT() { return NOT_CONFIGURED(); }
+export async function PATCH() { return NOT_CONFIGURED(); }
 export async function DELETE() { return NOT_CONFIGURED(); }

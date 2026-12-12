@@ -2,7 +2,7 @@ import {changeArchiveState,archiveStatesAfterHistory} from "../lib/domain/projec
 import type {Task} from "../lib/domain/schedule.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {DOCUMENT_KIND,type ScheduleDocument} from "../lib/persistence/persistence.ts";
+import {advanceScheduleDocument,DOCUMENT_KIND,type ScheduleDocument} from "../lib/persistence/persistence.ts";
 import {mergeScheduleDocuments} from "../lib/sync/merge-documents.ts";
 
 const task=(id:string,title:string,start="2026-09-23",end=start)=>({id,title,start,end,projectIds:["project-a"],order:{"project-a":0},type:"工程",done:false,memo:""});
@@ -11,7 +11,7 @@ const document=(updatedAt:string,tasks:ReturnType<typeof task>[],extra:Record<st
   data:{dataVersion:6,projects:[{id:"project-a",name:"Project A",color:"#123456"}],tasks,edges:[],tracks:tasks.map(item=>({id:item.id,title:item.title,type:item.type})),inbox:[],...extra},
 });
 
-test("document merge keeps unique tasks and removes same-id and semantic duplicates",()=>{
+test("document merge deduplicates only matching task IDs",()=>{
   const local=document("2026-09-23T10:00:00.000Z",[
     task("shared","Shared local"),
     task("local-only","Local only","2026-09-24"),
@@ -24,14 +24,14 @@ test("document merge keeps unique tasks and removes same-id and semantic duplica
   ]);
   const result=mergeScheduleDocuments(local,remote,"merged-device",()=>new Date("2026-09-23T12:00:00.000Z"));
   const tasks=result.document.data.tasks as ReturnType<typeof task>[];
-  assert.deepEqual(tasks.map(item=>item.title),["Shared remote","Remote only","Same task","Local only"]);
-  assert.equal(tasks.filter(item=>item.title==="Same task").length,1);
-  assert.deepEqual(result.stats,{totalTasks:4,addedTasks:1,deduplicatedTasks:2});
+  assert.deepEqual(tasks.map(item=>item.title),["Shared remote","Remote only","Same task","Local only","Same task"]);
+  assert.equal(tasks.filter(item=>item.title==="Same task").length,2);
+  assert.deepEqual(result.stats,{totalTasks:5,addedTasks:2,deduplicatedTasks:1});
   assert.equal(result.document.documentId,local.documentId);
   assert.equal(result.document.updatedBy,"merged-device");
 });
 
-test("document merge remaps dependencies to the retained duplicate task",()=>{
+test("distinct identical-looking tasks keep their own dependencies",()=>{
   const localTasks=[task("duplicate-local","Same task"),task("local-target","Local target","2026-09-24")];
   const remoteTasks=[task("duplicate-remote","Same task"),task("remote-source","Remote source","2026-09-22")];
   const local=document("2026-09-23T10:00:00.000Z",localTasks,{edges:[{id:"local-edge",source:{taskId:"duplicate-local",day:0,side:"bottom"},target:{taskId:"local-target",day:0,side:"top"}}]});
@@ -39,10 +39,9 @@ test("document merge remaps dependencies to the retained duplicate task",()=>{
   const result=mergeScheduleDocuments(local,remote,"merged-device");
   const tasks=result.document.data.tasks as ReturnType<typeof task>[];
   const edges=result.document.data.edges as Array<{source:{taskId:string};target:{taskId:string}}>;
-  const retained=tasks.find(item=>item.title==="Same task")!;
-  assert.equal(tasks.filter(item=>item.title==="Same task").length,1);
-  assert(edges.some(edge=>edge.source.taskId===retained.id&&edge.target.taskId==="local-target"));
-  assert(edges.some(edge=>edge.source.taskId==="remote-source"&&edge.target.taskId===retained.id));
+  assert.equal(tasks.filter(item=>item.title==="Same task").length,2);
+  assert(edges.some(edge=>edge.source.taskId==="duplicate-local"&&edge.target.taskId==="local-target"));
+  assert(edges.some(edge=>edge.source.taskId==="remote-source"&&edge.target.taskId==="duplicate-remote"));
 });
 
 test("archive and restore survive edits from a stale device in either merge direction",()=>{
@@ -105,4 +104,30 @@ test('merging moved endpoints preserves one edge per ID and task pair',()=>{
   for(const [a,b] of [[older,newer],[newer,older]]){
     assert.deepEqual(mergeScheduleDocuments(a,b,'test').document.data.edges,[{...latest,outputIds:[]}]);
   }
+});
+
+test("tombstones survive stale copies, equal timestamps and unrelated document edits",()=>{
+  const at="2026-09-23T11:00:00.000Z";
+  const base=document("2026-09-23T10:00:00.000Z",[task("a","A"),task("b","B")],{
+    edges:[{id:"ab",source:{taskId:"a",day:0,side:"bottom"},target:{taskId:"b",day:0,side:"top"}}],
+  });
+  const removed=advanceScheduleDocument({...base.data,tasks:[base.data.tasks[1]],edges:[]},base,"mac",()=>new Date(at));
+  assert.deepEqual(removed.deletedTaskIds,{a:at});
+  const stale=advanceScheduleDocument({...base.data,tasks:[base.data.tasks[0],task("b","Edited")]},base,"phone",()=>new Date("2026-09-23T12:00:00Z"));
+  stale.deletedTaskIds={a:base.updatedAt,c:base.updatedAt};
+  for(const editedAt of [undefined,base.updatedAt,at,"2026-09-23T11:00:01.000Z"]){
+    stale.data.tasks[0]={...task("a","A"),updatedAt:editedAt};
+    for(const [a,b] of [[removed,stale],[stale,removed]]){
+      const merged=mergeScheduleDocuments(a,b,"dest").document;
+      const keep=Boolean(editedAt && editedAt>at);
+      assert.equal((merged.data.tasks as Task[]).some(t=>t.id==="a"),keep);
+      assert.equal(merged.data.edges.length,keep?1:0);
+      assert.deepEqual(merged.deletedTaskIds,{a:at,c:base.updatedAt});
+    }
+  }
+  const restored=advanceScheduleDocument(base.data,removed,"mac",()=>new Date(at));
+  assert.equal(mergeScheduleDocuments(restored,removed,"dest").document.data.tasks.length,2);
+  const redone=advanceScheduleDocument(removed.data,restored,"mac",()=>new Date(at));
+  assert.equal(mergeScheduleDocuments(redone,restored,"dest").document.data.tasks.length,1);
+  assert.equal(base.deletedTaskIds,undefined);
 });

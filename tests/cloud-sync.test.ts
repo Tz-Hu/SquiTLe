@@ -119,3 +119,26 @@ test("sync returns remote-deleted instead of recreating when remote disappears a
   assert.equal(cloud.saves,0);
   assert.equal(cloud.snapshot,null);
 });
+
+test("a full snapshot detects body changes even under the same Last-Modified",async()=>{
+  const cloud=new MemoryCloud(),base=document(1,"Base"),remote=document(2,"Changed");
+  const original={documentId:base.documentId,serverRevision:"last-modified:Mon, 21 Sep 2026 10:00:00 GMT",updatedAt:base.updatedAt,document:base};
+  const checkpoint=checkpointFrom(original);
+  cloud.snapshot={...original,document:remote};
+  assert.equal((await syncScheduleDocument(base,checkpoint,cloud)).status,"downloaded");
+  assert.equal((await syncScheduleDocument(document(3,"Local"),checkpoint,cloud)).status,"conflict");
+  cloud.snapshot={...original,document:{...base,deletedTaskIds:{gone:base.updatedAt}}};
+  assert.equal((await syncScheduleDocument(base,checkpoint,cloud)).status,"downloaded");
+  assert.equal(cloud.saves,0);
+});
+
+test("a stale tab cannot use a checkpoint advanced or cleared by another tab", async()=>{
+  const local=document(1,"Local");
+  const checkpoint=checkpointFrom({documentId:local.documentId,serverRevision:1,updatedAt:local.updatedAt,document:local});
+  const cloud={async load(){throw Error("unexpected read")},async save(){throw Error("unexpected write")}};
+  for(const current of [null,{...checkpoint,serverRevision:2},{...checkpoint,documentFingerprint:"other"}]){
+    await assert.rejects(syncScheduleDocument(local,current,cloud,undefined,checkpoint),/local_checkpoint_changed/);
+  }
+  await assert.rejects(syncScheduleDocument(local,checkpoint,cloud,undefined,null),/local_checkpoint_changed/);
+  await assert.rejects(syncScheduleDocument(local,checkpoint,cloud,undefined,{...checkpoint,syncedAt:"later"}),/unexpected read/);
+});

@@ -12,6 +12,36 @@ export function normalizeWebDavConnection(value:WebDavConnection):WebDavConnecti
   return {url:value.url.trim(),username:value.username.trim(),password:value.password};
 }
 
+// URL normalizes compressed IPv6 and legacy IPv4 forms. Reuse that parser
+// for resolver results (which may contain an embedded dotted IPv4 address).
+export function isPublicWebDavAddress(address: string): boolean {
+  if (address.includes(":")) {
+    let ip: string;
+    try {
+      ip = new URL("https://[" + address + "]/").hostname.slice(1, -1);
+    } catch {
+      return false;
+    }
+    // Global unicast 2000::/3, excluding special use, documentation and 6to4.
+    // This also rejects mapped IPv4, unspecified, link-local, ULA and multicast.
+    const [first, second] = ip.split(":").map(part => parseInt(part || "0", 16));
+    return first >= 0x2000 && first < 0x4000 && first !== 0x2002
+      && !(first === 0x2001 && (second < 0x200 || second === 0xdb8))
+      && !(first === 0x3fff && second < 0x1000);
+  }
+  const octets = address.split(".").map(Number);
+  if (octets.length !== 4 || octets.join(".") !== address ||
+      octets.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [a, b, c] = octets;
+  return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113));
+}
+
 export function validateWebDavConnection(value:unknown){
   if(!value||typeof value!=="object")return "webdav_credentials_required" as const;
   const raw=value as Partial<WebDavConnection>;
@@ -23,9 +53,11 @@ export function validateWebDavConnection(value:unknown){
   try{url=new URL(connection.url);}catch{return "webdav_invalid_url" as const;}
   if(url.protocol!=="https:"||url.username||url.password||url.hash)return "webdav_invalid_url" as const;
   const hostname=url.hostname.toLowerCase().replace(/^\[|\]$/g,"").replace(/\.$/,"");
-  const privateIpv4=/^(?:0|10|127)\.|^169\.254\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\./.test(hostname);
-  const privateIpv6=hostname==="::1"||hostname.startsWith("fc")||hostname.startsWith("fd")||hostname.startsWith("fe80:");
-  if(!hostname||hostname==="localhost"||hostname.endsWith(".localhost")||hostname.endsWith(".local")||hostname.endsWith(".internal")||privateIpv4||privateIpv6)return "webdav_invalid_url" as const;
+  if(!hostname||hostname==="localhost"||hostname.endsWith(".localhost")||hostname.endsWith(".local")||hostname.endsWith(".internal"))return "webdav_invalid_url" as const;
+  const ipv4 = /^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+  if ((ipv4 || hostname.includes(":")) && !isPublicWebDavAddress(hostname)) return "webdav_invalid_url" as const;
+  // Require ordinary dotted decimal even when a noncanonical literal resolves publicly.
+  if (ipv4 && /^https:\/\/([^:/?#]+)/i.exec(connection.url)?.[1] !== hostname) return "webdav_invalid_url" as const;
   if(url.pathname.endsWith("/"))return "webdav_file_url_required" as const;
   return null;
 }

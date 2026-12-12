@@ -1,4 +1,7 @@
 import test from "node:test";
+import dns from "node:dns/promises";
+import {handleWebDavRequest} from "../lib/sync/webdav-handler.ts";
+import {MAX_DOCUMENT_BYTES,readBoundedText} from "../lib/sync/bounded-body.ts";
 import assert from "node:assert/strict";
 import {DOCUMENT_KIND,type ScheduleDocument} from "../lib/persistence/persistence.ts";
 import {loadWebDavConnection,NUTSTORE_WEBDAV_URL,saveWebDavConnection,validateWebDavConnection,WebDavScheduleStore,webDavCheckpointScope} from "../lib/sync/webdav-sync.ts";
@@ -59,10 +62,12 @@ test("a different timeline can be inspected but cannot enter normal sync",async(
 });
 
 test("WebDAV checks document identity before issuing a conditional PUT",async t=>{
-  const {handleWebDavRequest}=await import("../lib/sync/webdav-handler.ts");
+  t.mock.method(dns,"lookup",async()=>[{address:"1.1.1.1",family:4}]);
   const connection={url:NUTSTORE_WEBDAV_URL,username:"test",password:"test"};
   const methods:string[]=[];
   t.mock.method(globalThis,"fetch",async (_url:unknown,init:RequestInit)=>{
+    assert.ok(init.signal instanceof AbortSignal);
+    assert.equal(init.redirect,"manual");
     methods.push(init.method!);
     return Response.json(document,{headers:{etag:'"v1"'}});
   });
@@ -76,4 +81,74 @@ test("WebDAV checks document identity before issuing a conditional PUT",async t=
   assert.deepEqual(methods,["GET","GET"]);
   assert.equal((await handleWebDavRequest(request(document.documentId,'etag:"v1"'))).status,200);
   assert.deepEqual(methods,["GET","GET","GET","PUT"]);
+});
+
+test("WebDAV rejects private and special-use addresses, including alternate IP encodings",()=>{
+  const check=(host:string)=>validateWebDavConnection({url:"https://"+host+"/file.json",username:"u",password:"p"});
+  for(const host of [
+    "0.1.2.3","127.1","10.1.1.1","100.64.0.0","100.127.255.255","169.254.169.254","172.31.0.1",
+    "192.168.1.1","198.18.0.1","224.0.0.1","255.255.255.255","2130706433","0177.0.0.1","0x7f000001",
+    "0x08080808","[::]","[::1]","[::ffff:127.0.0.1]","[::ffff:8.8.8.8]","[0:0:0:0:0:ffff:7f00:1]",
+    "[fe80::1]","[fe90::1]","[fea0::1]","[febf::1]","[fc00::1]","[fdff::1]","[ff02::1]","[2001:db8::1]",
+  ])assert.equal(check(host),"webdav_invalid_url",host);
+  for(const host of ["100.63.255.255","100.128.0.0","8.8.8.8","[2606:4700:4700::1111]","fc.example.org","fd.example.org"]){
+    assert.equal(check(host),null,host);
+  }
+});
+
+const inspectRequest=()=>new Request("https://example.test/api/sync/webdav",{
+  method:"POST",body:JSON.stringify({action:"inspect",connection:{url:NUTSTORE_WEBDAV_URL,username:"u",password:"p"}}),
+});
+
+test("a single private DNS answer blocks the whole request and DNS errors fail closed",async t=>{
+  let answers=["1.1.1.1","fd00::2"];
+  t.mock.method(dns,"lookup",async(_host:string,opts:{all:boolean})=>{
+    assert.equal(opts.all,true);
+    if(!answers.length)throw Error("ENOTFOUND");
+    return answers.map(address=>({address}));
+  });
+  const outbound=t.mock.method(globalThis,"fetch",async()=>Response.json(document));
+  for(const restricted of ["fd00::2","192.168.1.1","::ffff:10.0.0.1"]){
+    answers=["1.1.1.1",restricted];
+    const response=await handleWebDavRequest(inspectRequest());
+    assert.equal(response.status,400);
+    assert.deepEqual(await response.json(),{error:"webdav_invalid_url"});
+  }
+  answers=[];
+  assert.equal((await handleWebDavRequest(inspectRequest())).status,502);
+  assert.equal(outbound.mock.callCount(),0);
+});
+
+test("oversized incoming and upstream streams are cancelled without waiting for EOF",async t=>{
+  const oversized=()=>{
+    let cancelled=false;
+    const stream=new ReadableStream<Uint8Array>({
+      start(controller){
+        controller.enqueue(new Uint8Array(MAX_DOCUMENT_BYTES));
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel(){cancelled=true;},
+    });
+    return {stream,cancelled:()=>cancelled};
+  };
+  const incoming=oversized(),upstream=oversized();
+  t.mock.method(dns,"lookup",async()=>[{address:"8.8.8.8"}]);
+  const outbound=t.mock.method(globalThis,"fetch",async()=>new Response(upstream.stream));
+  const request=new Request(inspectRequest().url,{method:"POST",body:incoming.stream,duplex:"half"} as RequestInit);
+  const rejected=await handleWebDavRequest(request);
+  assert.equal(rejected.status,413);
+  assert.deepEqual(await rejected.json(),{error:"document_too_large"});
+  assert.equal(incoming.cancelled(),true);
+  assert.equal(outbound.mock.callCount(),0);
+  const response=await handleWebDavRequest(inspectRequest());
+  assert.equal(response.status,413);
+  assert.deepEqual(await response.json(),{error:"document_too_large"});
+  assert.equal(upstream.cancelled(),true);
+});
+
+test("stream limits count UTF-8 bytes, including a character split between chunks",async()=>{
+  const data=new TextEncoder().encode("云");
+  const stream=new ReadableStream<Uint8Array>({start(c){c.enqueue(data.slice(0,1));c.enqueue(data.slice(1));c.close();}});
+  assert.equal(await readBoundedText(new Response(stream),3),"云");
+  await assert.rejects(readBoundedText(new Response(data),2),/document_too_large/);
 });

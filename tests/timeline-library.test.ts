@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mergeTimelineEntries,loadTimelineIndex,removeTimeline,upsertTimeline} from "../lib/persistence/timeline-library.ts";
+import {detachCloudTimelines,mergeTimelineEntries,loadTimelineIndex,removeTimeline,upsertTimeline} from "../lib/persistence/timeline-library.ts";
 
 class MemoryStorage{
   values=new Map<string,string>();
@@ -29,4 +29,14 @@ test("a timeline can be removed without changing the remaining entries",()=>{
   upsertTimeline(storage,{documentId:"a",title:"A",updatedAt:"2026-09-20",temporary:false});
   upsertTimeline(storage,{documentId:"b",title:"B",updatedAt:"2026-09-21",temporary:false});
   assert.deepEqual(removeTimeline(storage,"a").map(item=>item.documentId),["b"]);
+});
+
+test("signing out or switching account detaches the previous account's cloud timelines",()=>{
+  const detached=detachCloudTimelines([
+    {documentId:"local",title:"本地",updatedAt:"2026-09-20",temporary:false},
+    {documentId:"synced",title:"已同步",updatedAt:"2026-09-21",temporary:false,cloudOnly:false,cloudBacked:true},
+    {documentId:"remote",title:"A 的云端标题",updatedAt:"2026-09-22",temporary:false,cloudOnly:true,cloudBacked:true},
+  ]);
+  assert.deepEqual(detached.map(item=>item.documentId),["local","synced"]);
+  assert.equal(detached.every(item=>item.cloudBacked===false&&item.cloudOnly===undefined),true);
 });

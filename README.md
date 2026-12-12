@@ -45,7 +45,7 @@ Open **Settings → Data & Sync** and enter your own WebDAV / Nutstore credentia
 | Mode | Where your data lives | Notes |
 | --- | --- | --- |
 | Local only | Current browser `localStorage` | Export JSON backups anytime |
-| WebDAV / Nutstore | Your own WebDAV file | Built-in, login-free; credentials stay on this device |
+| WebDAV / Nutstore | Your own WebDAV file | Built-in, login-free; credentials are stored locally in your browser and proxied per request through this server without being persisted on the server (use a dedicated app password) |
 | SquiTLe Cloud (official site) | `squitle.tzhush.top` | Optional hosted cloud sync on the official site |
 
 > This MIT repository is the **personal self-hosted edition** and intentionally excludes the official site's multi-user account management and production deployment setup. To add your own account-based cloud sync in a fork, implement `app/api/sync/*`. If you publish a customized fork, please replace the SquiTLe name and logo.

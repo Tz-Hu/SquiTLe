@@ -17,6 +17,8 @@ export type ScheduleDocument<T extends Record<string, unknown> = PersistedState>
   schemaVersion: number;
   documentId: string;
   title?: string;
+  temporary?: boolean;
+  deletedTaskIds?: Record<string, string>;
   revision: number;
   updatedAt: string;
   updatedBy: string;
@@ -30,6 +32,9 @@ export const isScheduleDocument=(value:unknown):value is ScheduleDocument=>isRec
   &&value.kind===DOCUMENT_KIND
   &&typeof value.documentId==="string"&&value.documentId.length>0
   &&(value.title===undefined||typeof value.title==="string")
+  &&(value.temporary===undefined||typeof value.temporary==="boolean")
+  &&(value.deletedTaskIds===undefined||(isRecord(value.deletedTaskIds)&&Object.entries(value.deletedTaskIds)
+    .every(([id, at])=>id.length>0&&typeof at==="string"&&Number.isFinite(Date.parse(at)))))
   &&Number.isInteger(value.revision)&&Number(value.revision)>=0
   &&typeof value.updatedAt==="string"
   &&typeof value.updatedBy==="string"&&value.updatedBy.length>0
@@ -119,6 +124,40 @@ export function loadScheduleDocument(
   return {document:{kind:DOCUMENT_KIND,schemaVersion:CURRENT_DATA_VERSION,documentId:createId(),revision:0,updatedAt:now().toISOString(),updatedBy:deviceId,data:migratePersistedState(wrapped)},legacy:true};
 }
 
+// Only actual task edits can override a deletion. A document timestamp can
+// advance because another task or a preference changed on an offline device.
+function recordTaskChanges(state: Record<string, unknown>, previous: ScheduleDocument | null, updatedAt: string) {
+  const deleted = new Map(Object.entries(previous?.deletedTaskIds ?? {}));
+  let tasks = state.tasks;
+  if (previous && Array.isArray(tasks) && tasks !== previous.data.tasks) {
+    const before = new Map<string, Record<string, unknown>>();
+    for (const task of previous.data.tasks) {
+      if (isRecord(task) && typeof task.id === "string") before.set(task.id, task);
+    }
+    tasks = tasks.map(task => {
+      if (!isRecord(task) || typeof task.id !== "string") return task;
+      const old = before.get(task.id);
+      before.delete(task.id);
+      if (old === task) return task;
+      if (old && JSON.stringify({...old, updatedAt: undefined}) === JSON.stringify({...task, updatedAt: undefined})) {
+        return old;
+      }
+      // Undo can restore an ID during the same clock tick as its deletion.
+      const deletion = deleted.get(task.id);
+      const editTime = deletion && Date.parse(deletion) >= Date.parse(updatedAt)
+        ? new Date(Date.parse(deletion) + 1).toISOString() : updatedAt;
+      return {...task, updatedAt: editTime};
+    });
+    for (const [id, task] of before) {
+      const editedAt = typeof task.updatedAt === "string" ? Date.parse(task.updatedAt) : NaN;
+      const prior = Date.parse(deleted.get(id) ?? "");
+      const latest = Math.max(Date.parse(updatedAt), editedAt || 0, prior || 0);
+      deleted.set(id, new Date(latest).toISOString());
+    }
+  }
+  return { tasks, deletedTaskIds: deleted.size ? Object.fromEntries(deleted) : undefined };
+}
+
 export function advanceScheduleDocument(
   state:Record<string,unknown>,
   previous:ScheduleDocument|null,
@@ -126,15 +165,18 @@ export function advanceScheduleDocument(
   now:()=>Date=()=>new Date(),
   createId:()=>string=()=>crypto.randomUUID(),
 ):ScheduleDocument{
+  const updatedAt = now().toISOString();
+  const {tasks, deletedTaskIds} = recordTaskChanges(state, previous, updatedAt);
   return {
     kind:DOCUMENT_KIND,
     schemaVersion:CURRENT_DATA_VERSION,
     documentId:previous?.documentId??createId(),
     ...(previous?.title?{title:previous.title}:{}),
+    ...(deletedTaskIds ? {deletedTaskIds} : {}),
     revision:(previous?.revision??0)+1,
-    updatedAt:now().toISOString(),
+    updatedAt,
     updatedBy:deviceId,
-    data:{...state,dataVersion:CURRENT_DATA_VERSION} as PersistedState,
+    data:{...state,tasks,dataVersion:CURRENT_DATA_VERSION} as PersistedState,
   };
 }
 

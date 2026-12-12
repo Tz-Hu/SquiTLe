@@ -36,3 +36,9 @@ export function mergeTimelineEntries(local:TimelineEntry[],cloud:Array<Omit<Time
   for(const item of cloud){const existing=merged.get(item.documentId);merged.set(item.documentId,existing?{...existing,title:item.title,updatedAt:item.updatedAt,cloudOnly:false,cloudBacked:true}:{...item,temporary:false,cloudOnly:true,cloudBacked:true});}
   return [...merged.values()].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
 }
+
+// Account boundary: drop entries that only exist in the previous account's cloud
+// and forget cloud backing of the rest, so the next account cannot see or delete them.
+export function detachCloudTimelines(entries:TimelineEntry[]):TimelineEntry[]{
+  return entries.filter(item=>!item.cloudOnly).map(item=>{const next:TimelineEntry={...item,cloudBacked:false};delete next.cloudOnly;return next;});
+}

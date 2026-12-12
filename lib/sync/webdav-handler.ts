@@ -1,9 +1,9 @@
 import type {CloudScheduleSnapshot} from "./cloud-sync.ts";
 import {CURRENT_DATA_VERSION,isScheduleDocument,type ScheduleDocument} from "../persistence/persistence.ts";
-import {normalizeWebDavConnection,validateWebDavConnection,type WebDavConnection} from "./webdav-sync.ts";
+import {DocumentTooLarge, MAX_DOCUMENT_BYTES, readBoundedText} from "./bounded-body.ts";
+import {isPublicWebDavAddress,normalizeWebDavConnection,validateWebDavConnection,type WebDavConnection} from "./webdav-sync.ts";
 
 const JSON_HEADERS={"cache-control":"no-store"};
-const MAX_DOCUMENT_BYTES=4*1024*1024;
 
 const responseError=(error:string,status:number)=>Response.json({error},{status,headers:JSON_HEADERS});
 
@@ -13,14 +13,34 @@ function basicAuthorization(username:string,password:string){
   return `Basic ${btoa(binary)}`;
 }
 
+async function checkResolvedAddresses(hostname: string) {
+  // Literal addresses have already been checked by validateWebDavConnection.
+  if (hostname.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) return;
+  // Workers may expose a nodejs_compat stub without a system resolver.
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return;
+  const dns = await import("node:dns/promises").then(module => module.default).catch(() => null);
+  if (!dns?.lookup) return;
+  // Resolver failures in Node fail closed. Check every returned family.
+  const addresses = await dns.lookup(hostname, { all: true });
+  if (!addresses.length || addresses.some(({ address }) => !isPublicWebDavAddress(address))) {
+    throw new Error("webdav_invalid_url");
+  }
+}
+
 async function requestWebDav(connection:WebDavConnection,init:RequestInit){
+  await checkResolvedAddresses(new URL(connection.url).hostname);
   const response=await fetch(connection.url,{
+    signal:AbortSignal.timeout(15_000),
     ...init,
     redirect:"manual",
     headers:{authorization:basicAuthorization(connection.username,connection.password),...(init.headers??{})},
   });
-  if(response.status>=300&&response.status<400)throw new Error("webdav_redirect_not_allowed");
-  return response;
+  if(response.status>=300&&response.status<400){
+    void response.body?.cancel().catch(()=>undefined);
+    throw new Error("webdav_redirect_not_allowed");
+  }
+  const text = init.method === "HEAD" ? "" : await readBoundedText(response);
+  return {response, text};
 }
 
 function revisionFrom(response:Response){
@@ -30,14 +50,10 @@ function revisionFrom(response:Response){
 }
 
 async function loadSnapshot(connection:WebDavConnection):Promise<CloudScheduleSnapshot|null>{
-  const response=await requestWebDav(connection,{method:"GET",headers:{accept:"application/json"}});
+  const {response,text}=await requestWebDav(connection,{method:"GET",headers:{accept:"application/json"}});
   if(response.status===404)return null;
   if(response.status===401||response.status===403)throw new Error("webdav_auth_failed");
   if(!response.ok)throw new Error("webdav_unavailable");
-  const declaredLength=Number(response.headers.get("content-length")??0);
-  if(declaredLength>MAX_DOCUMENT_BYTES)throw new Error("document_too_large");
-  const text=await response.text();
-  if(new TextEncoder().encode(text).byteLength>MAX_DOCUMENT_BYTES)throw new Error("document_too_large");
   let document:unknown;try{document=JSON.parse(text);}catch{throw new Error("webdav_invalid_document");}
   if(!isScheduleDocument(document)||document.schemaVersion>CURRENT_DATA_VERSION)throw new Error("webdav_invalid_document");
   const serverRevision=revisionFrom(response);if(!serverRevision)throw new Error("webdav_version_unavailable");
@@ -45,8 +61,8 @@ async function loadSnapshot(connection:WebDavConnection):Promise<CloudScheduleSn
 }
 
 async function loadRevision(connection:WebDavConnection,documentId:string){
-  let response=await requestWebDav(connection,{method:"HEAD"});
-  if(response.status===405||response.status===501)response=await requestWebDav(connection,{method:"GET",headers:{accept:"application/json"}});
+  let {response}=await requestWebDav(connection,{method:"HEAD"});
+  if(response.status===405||response.status===501)({response}=await requestWebDav(connection,{method:"GET",headers:{accept:"application/json"}}));
   if(response.status===404)return null;
   if(response.status===401||response.status===403)throw new Error("webdav_auth_failed");
   if(!response.ok)throw new Error("webdav_unavailable");
@@ -58,13 +74,18 @@ function statusFor(error:unknown){
   const code=error instanceof Error?error.message:"webdav_unavailable";
   if(code==="document_too_large")return {code,status:413};
   if(code==="webdav_auth_failed"||code==="webdav_invalid_document"||code==="webdav_version_unavailable")return {code,status:422};
-  if(code==="webdav_redirect_not_allowed")return {code,status:400};
+  if(code==="webdav_redirect_not_allowed"||code==="webdav_invalid_url")return {code,status:400};
   return {code:"webdav_unavailable",status:502};
 }
 
 export async function handleWebDavRequest(request:Request){
   let body:{action?:unknown;connection?:unknown;documentId?:unknown;document?:unknown;expectedServerRevision?:unknown};
-  try{body=await request.json();}catch{return responseError("invalid_request",400);}
+  try {
+    body = JSON.parse(await readBoundedText(request));
+  } catch (error) {
+    return error instanceof DocumentTooLarge ? responseError("document_too_large",413) : responseError("invalid_request",400);
+  }
+  if (!body || typeof body !== "object") return responseError("invalid_request",400);
   const connection=body.connection as WebDavConnection;
   const validation=validateWebDavConnection(connection);if(validation)return responseError(validation,400);
   const normalized=normalizeWebDavConnection(connection);
@@ -86,7 +107,7 @@ export async function handleWebDavRequest(request:Request){
     }
     const contents=JSON.stringify(body.document as ScheduleDocument);
     if(new TextEncoder().encode(contents).byteLength>MAX_DOCUMENT_BYTES)return responseError("document_too_large",413);
-    const saved=await requestWebDav(normalized,{method:"PUT",headers,body:contents});
+    const {response:saved}=await requestWebDav(normalized,{method:"PUT",headers,body:contents});
     if(saved.status===409||saved.status===412)return responseError("revision_conflict",409);
     if(saved.status===401||saved.status===403)throw new Error("webdav_auth_failed");
     if(!saved.ok)throw new Error("webdav_unavailable");
