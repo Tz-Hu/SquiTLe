@@ -7,6 +7,25 @@ export interface Announcement {
 
 export const announcements: Announcement[] = [
   {
+    id: "overdue-project-pinning-and-smooth-collapse",
+    publishedAt: "2026-12-10T18:35:00Z",
+    title: "逾期项目顺位与平滑折叠动效",
+    paragraphs: [
+      "开启「今日置顶」后，项目轨自动按「今日未完成 → 逾期未完成 → 其余项目」三层顺位排列，各组内保持原有顺序并标注对应状态徽标。",
+      "项目折叠与展开改为三列同步平滑过渡（220ms），消除折叠断层、穿模与依赖连线瞬跳，并将折叠态单行高度微调为 28px 以提升可读性。",
+    ],
+  },
+  {
+    id: "pin-today-projects-and-mobile-view",
+    publishedAt: "2026-12-10T07:40:00Z",
+    title: "今日置顶、全新手机端视图与项目筛选升级",
+    paragraphs: [
+      "新增「今日置顶」开关（默认开启）：自动将当日有未完成事项的项目排在最上方，其余项目保持原有顺序，可在顶栏或「设置 → 时间线」随时切换。",
+      "全新手机端视图上线：支持跟手翻月与折叠日历、日程与月视图切换、点按选中与长按预览、逾期事项收拢及独立手机端设置页。",
+      "项目筛选支持一键切换「全部项目」显示/隐藏，事项状态收拢为完成标记并按日期自动标示进行中与逾期。",
+    ],
+  },
+  {
     id: "recurring-tasks-and-todolist-glass",
     publishedAt: "2026-12-08T15:40:00Z",
     title: "重复事项、顶栏优化与 TodoList 毛玻璃",

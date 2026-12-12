@@ -1,4 +1,10 @@
 "use client";
+import {TaskActions, type BarMenuAnchor} from "./task-actions";
+import {ProjectFilterMenu} from "./project-filter-menu";
+import {useProjectVisibility} from "./use-project-visibility";
+import {firstVisibleProject, taskInProjectView} from "@/lib/domain/project-visibility";
+import {orderProjectsForToday, projectPinTier, projectsWithOverdueTasks, projectsWithTodayTasks, reorderProjects} from "@/lib/domain/project-pinning";
+import {projectDeletionBackup, restoreDeletedProject, type ProjectDeleteBackup} from "@/lib/domain/project-delete-undo";
 import {archiveStatesAfterHistory,changeArchiveState,visibleProjectTasks} from "@/lib/domain/project-archive";
 import {LocalEditTracker,sharedState,sameSyncDocument} from "@/lib/sync/local-edit-tracker";
 
@@ -7,7 +13,7 @@ import { addDays, addMonths, startOfMonth, differenceInCalendarDays, format, sta
 import { zhCN, enUS } from "date-fns/locale";
 import {useLocale} from "@/components/providers/locale-provider";
 import {visibleMonthSegment} from "@/lib/presentation/calendar-header";
-import { CalendarDays, Archive, Mail, ChevronDown, ChevronLeft, ChevronRight, Cloud, Diamond, GripVertical, Link2, Plus, RefreshCw, Settings, Sun, Moon, Monitor, X, CircleHelp, Ellipsis, Globe, HardDrive, Download, Upload, ExternalLink, Copy, Pencil, Trash2, BookOpen, Check } from "lucide-react";
+import { CalendarDays, Archive, Mail, ChevronDown, ChevronLeft, ChevronRight, Cloud, Diamond, GripVertical, Link2, Pin, Plus, RefreshCw, Settings, Sun, Moon, Monitor, X, CircleHelp, Ellipsis, Globe, HardDrive, Download, Upload, ExternalLink, Copy, Pencil, Trash2, BookOpen, Check } from "lucide-react";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -30,7 +36,7 @@ import { defaultTablePalettes, migrateTablePalettes, tableColorLabels, tableText
 import { categoryDefaults, WORK_TYPE_CATALOG_VERSION, layoutTokens, taskBounds, appearanceFields, appearancePresetValues, snapAppearanceValue, defaultAppearance, restoreAppearance, restoreCategories, migrateCategoryCatalog } from "@/lib/presentation/appearance";
 import { moveRow, moveItem, insertItemRow, rowId, canPlaceItem } from "@/lib/domain/rows";
 import { ManualDateField } from "@/components/shared/manual-date-field";
-import { expandedInset, foldedSide, portOffset, visiblePortDays, taskBarWidth } from "@/lib/presentation/task-presentation";
+import { expandedInset, foldedSide, foldedSlot, portOffset, visiblePortDays, taskBarWidth } from "@/lib/presentation/task-presentation";
 import { gridPointAnchor, restoreEditorMode, TaskEditorContent, type EditorMode } from "./task-editor-content";
 import type { ReferenceType } from "@floating-ui/react-dom";
 import { ExpandingTaskLabel } from "@/features/timeline/expanding-task-label";
@@ -39,15 +45,23 @@ import {builtInColorPresets,nextCustomPresetName,restoreCustomColorPresets,type 
 import packageInfo from "@/package.json";
 import { AnnouncementsPopover } from "./announcements-popover";
 import {RepeatFields} from "./repeat-fields";
-import {frequencyLabels, occurrencesInRange, changeOccurrence, dayDifference, calendarShift, type Occurrence, type OccurrenceScope} from "@/lib/domain/recurrence";
+import {frequencyLabels, changeOccurrence, dayDifference, calendarShift, type OccurrenceScope} from "@/lib/domain/recurrence";
+import {taskPhase} from "@/lib/domain/task-phase";
 import {DailyAgenda} from "@/features/inbox/daily-agenda";
 import {InboxPanel} from "@/features/inbox/inbox-panel";
+import {MobileShell} from "@/features/mobile/mobile-shell";
+import {MobileSettings, type MobileSettingsPage} from "@/features/mobile/mobile-settings";
+import {MOBILE_HIDE_DONE_KEY,parseFlag,readDevicePref,restoreTheme,THEME_KEY,writeDevicePref} from "@/lib/persistence/device-prefs";
+import {ScheduleTodoDialog} from "@/features/mobile/schedule-todo-dialog";
+import {placeTodoOnRow, scheduleInboxAsTask, type RowDestination} from "@/lib/domain/inbox-scheduling";
+import {entryKey as occurrenceKey, expandEntries, moveEntry, type AgendaEntry} from "@/lib/domain/agenda";
+import {MOBILE_LAYOUT_QUERY,layoutFor} from "@/lib/presentation/layout-mode";
 import {clampInboxGlass,DEFAULT_INBOX_GLASS,inboxGlassStyle,restoreInbox,inboxKinds,type InboxGlassLevel,type InboxItem,type InboxKind,type InboxSort} from "@/lib/domain/inbox";
-import {projectTasksToTodo,reconcileTodoList} from "@/lib/domain/todo-projection";
+import {indexOccurrences, isOccurrence, projectTasksToTodo, reconcileOccurrenceTodos, reconcileTodoList, todoEntries, type OccurrenceEntry} from "@/lib/domain/todo-projection";
 import {Tooltip,TooltipProvider,TooltipTrigger,TooltipContent} from "@/components/ui/tooltip";
 import {advanceScheduleDocument,backupFilename, createBackup, CURRENT_DATA_VERSION, loadScheduleDocument, parseBackup, type PersistedState,type ScheduleDocument} from "@/lib/persistence/persistence";
 import {extractMemoLinks} from "@/lib/domain/memo-links";
-import {migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_WIDTH_DEFAULT,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX,SETTINGS_NAV_DEFAULT,SETTINGS_NAV_MAX,SETTINGS_NAV_MIN} from "@/lib/presentation/settings-layout";
+import {clampSettingsPanelWidth,migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_WIDTH_DEFAULT,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX,SETTINGS_NAV_DEFAULT,SETTINGS_NAV_MAX,SETTINGS_NAV_MIN} from "@/lib/presentation/settings-layout";
 import {clampTaskColumnWidth,collapsedSummaryBounds,COLLAPSED_PROJECT_HEIGHT,PROJECT_COLUMN_WIDTH,TASK_COLUMN_DEFAULT,TASK_COLUMN_MAX,TASK_COLUMN_MIN} from "@/lib/presentation/timeline-layout";
 import {restoreWorkTypeColors,replaceWorkType,deleteWorkType,renameWorkType,renameWorkTypeColorMap} from "@/lib/domain/work-types";
 import {reconcileTracks,taskTypeForTrack,tracksFromTasks,type TaskTrack} from "@/lib/domain/tracks";
@@ -62,9 +76,8 @@ import {activeTimelineId as loadActiveTimelineId,loadTimelineIndex,mergeTimeline
 import {copyTaskSnapshot,parseTaskClipboard,taskFromClipboard,TASK_CLIPBOARD_STORAGE_KEY,type TaskClipboardPayload} from "@/lib/domain/task-clipboard";
 import {routeAroundTasks,smoothRoute,type Point} from "@/features/timeline/dependency-routing";
 import {buildProjectRows,trackTaskForRow} from "./visible-rows";
-import {duration,emptyTask,initialEdges,initialProjects,initialTasks,iso,nextProjectColor,portDate,statusForRange,type PasteAnchor,type Project,type RenderedConnection,type Schedule,type VisibleRow} from "@/features/timeline/model";
+import {duration,emptyTask,initialEdges,initialProjects,initialTasks,iso,nextProjectColor,portDate,projectPalette,type PasteAnchor,type Project,type RenderedConnection,type Schedule,type VisibleRow} from "@/features/timeline/model";
 
-const occurrenceKey = (seriesId: string, slot: string) => seriesId + "@" + slot;
 
 function DetailSummary({ label, addLabel, preview }: { label: string; addLabel: string; preview?: string }) {
   return preview?.trim() ? (
@@ -81,6 +94,7 @@ const SETTINGS_WIDTH_KEY="schedule-timeline-settings-width";
 const SETTINGS_NAV_WIDTH_KEY="schedule-timeline-settings-nav-width";
 const TASK_COLUMN_WIDTH_KEY="schedule-timeline-task-column-width";
 const SYNC_PROVIDER_KEY="squitle-sync-provider";
+const SYNC_ACCOUNT_EMAIL_KEY="squitle-sync-account-email";
 const SYNC_DATA_PREFERENCE_KEY="squitle-sync-data-preference";
 const SYNC_CONFLICT_BACKUP_KEY="squitle-sync-conflict-backup";
 const SITES_REMOTE_CHECK_INTERVAL=5_000;
@@ -100,7 +114,7 @@ const subscribeToHydration=()=>()=>{};
 
 type PersonalDefaults=Partial<{
   general:{editorMode?:EditorMode;hoverSpeed?:"fast"|"medium"|"slow";taskHoverHints?:boolean;insertionDelay?:number};
-  timeline:{todayMarkerStyle:TodayMarkerStyle;weekStart:0|1;dayWidth:number;timelineRowHeight:number;weekends:boolean;weekBoundaries:boolean};
+  timeline:{todayMarkerStyle:TodayMarkerStyle;pinTodayProjects?:boolean;weekStart:0|1;dayWidth:number;timelineRowHeight:number;weekends:boolean;weekBoundaries:boolean};
   tasks:{defaultDays:number;defaultTaskType:TaskType;allowTaskOverlap:boolean;completedMode:"fade"|"normal"|"hide";barHeight:number;barRadius:number;barFill:number;completedOpacity:number};
   links:{handleGap:number;handleWidth:number;autoConnectionSides:boolean;lineOpacity:number;edgeLevel:EdgeLevel;arrowLevel:ArrowLevel;arrowShape:ArrowShape};
   inbox:{inboxKind:InboxKind;inboxCompleted:"show"|"hide";inboxGlass?:InboxGlassLevel};
@@ -150,6 +164,7 @@ function TimelineWorkspace() {
   }, [archiveUndo]);
   const changeSchedule = useCallback((change: (state: Schedule) => Schedule) => setHistory(current => commit(current, state=>{const next=change(state);return {...next,tracks:reconcileTracks(next.tasks,next.tracks)};})), []);
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
+  const [barMenu, setBarMenu] = useState<BarMenuAnchor | null>(null);
   const [pasteAnchor,setPasteAnchor]=useState<PasteAnchor|null>(null);
   const [locatedTask,setLocatedTask]=useState<string|null>(null);
   const locateTaskTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
@@ -174,6 +189,8 @@ function TimelineWorkspace() {
   const [ready, setReady] = useState(false);
   const [timelines,setTimelines]=useState<TimelineEntry[]>([]);
   const [activeTimelineId,setActiveTimelineId]=useState("");
+  const projectFilter = useProjectVisibility(activeTimelineId, activeProjects);
+  const visibleProjects = projectFilter.visible;
   const [timelineDrafts,setTimelineDrafts]=useState<Record<string,string>>({});
   const [pendingTimelineDelete,setPendingTimelineDelete]=useState<TimelineEntry|null>(null);
   const scheduleStorageRef=useRef<ScheduleStorage<unknown>|null>(null);
@@ -186,7 +203,9 @@ function TimelineWorkspace() {
   const [zoom, setZoom] = useState<"day" | "week" | "month">("day");
   const [anchor, setAnchor] = useState(() => addDays(startOfDay(new Date()), -7));
   const [todayMarkerTime,setTodayMarkerTime]=useState(()=>new Date());
+  const todayKey=iso(todayMarkerTime);
   const [todayMarkerStyle,setTodayMarkerStyle]=useState<TodayMarkerStyle>("band");
+  const [pinTodayProjects,setPinTodayProjects]=useState(true);
   const [scrollOffset,setScrollOffset]=useState(0);
   const [creationMonth,setCreationMonth]=useState<string|null>(null);
   const [endingMonth,setEndingMonth]=useState("");
@@ -207,6 +226,12 @@ function TimelineWorkspace() {
   const [editorMode,setEditorMode]=useState<EditorMode>("adjacent");
   const [editorAnchor, setEditorAnchor] = useState<ReferenceType | null>(null);
   const [wideScreen,setWideScreen]=useState(false);
+  const [windowWidth,setWindowWidth]=useState(()=>typeof window!=="undefined"?window.innerWidth:1280);
+  const [narrowScreen,setNarrowScreen]=useState(()=>typeof window!=="undefined"&&window.matchMedia(MOBILE_LAYOUT_QUERY).matches);
+  const layoutMode=layoutFor(narrowScreen);
+  const mobile=layoutMode==="mobile";
+  const [mobileDate,setMobileDate]=useState(()=>iso(new Date()));
+  const [scheduleTodo,setScheduleTodo]=useState<InboxItem|null>(null);
   const headerRef=useRef<HTMLElement>(null);
   const settingsPanelRef=useRef<HTMLDivElement>(null);
   const settingsLayoutRef=useRef<HTMLDivElement>(null);
@@ -214,15 +239,16 @@ function TimelineWorkspace() {
   const [settingsWidth,setSettingsWidth]=useState(()=>{if(typeof window==="undefined")return SETTINGS_WIDTH_DEFAULT;return storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX)??SETTINGS_WIDTH_DEFAULT;});
   const [settingsNavWidth,setSettingsNavWidth]=useState(()=>{if(typeof window==="undefined")return SETTINGS_NAV_DEFAULT;return storedSettingsWidth(localStorage.getItem(SETTINGS_NAV_WIDTH_KEY),SETTINGS_NAV_MIN,SETTINGS_NAV_MAX)??SETTINGS_NAV_DEFAULT;});
   const settingsNavWidthRef=useRef(settingsNavWidth);
+  const settingsPanelDrag=useRef<{pointerId:number;startX:number;startWidth:number}|null>(null);
   const settingsNavDrag=useRef<{pointerId:number}|null>(null);
   const settingsWidthRef=useRef(settingsWidth);
   const [settingsResizing,setSettingsResizing]=useState(false);
-  const settingsResizeTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
   const [dateErrors,setDateErrors]=useState<Record<string,boolean>>({});
   const [syncProvider,setSyncProvider]=useState<SyncProvider>("local");
   const [syncDataPreference,setSyncDataPreference]=useState<SyncDataPreference>(()=>{if(typeof window==="undefined")return "ask";const saved=localStorage.getItem(SYNC_DATA_PREFERENCE_KEY);return saved==="merge"||saved==="cloud"||saved==="device"?saved:"ask";});
   const [syncAccount,setSyncAccount]=useState<SyncAccount|null>(null);
   const [syncAccountChecked,setSyncAccountChecked]=useState(false);
+  const [notice, setNotice] = useState("");
   const [syncStatus,setSyncStatus]=useState<"local"|"idle"|"syncing"|"synced"|"conflict"|"error">("local");
   const [webDavEnabled,setWebDavEnabled]=useState(false);
   const [webDavTesting,setWebDavTesting]=useState(false);
@@ -247,36 +273,82 @@ function TimelineWorkspace() {
     const requested=new URLSearchParams(window.location.search).get("sync")==="connected";
     const storedValue=localStorage.getItem(SYNC_PROVIDER_KEY);
     const stored:SyncProvider=storedValue==="sites"||storedValue==="webdav"?storedValue:"local";
+    const hasWebDav=stored==="webdav"&&Boolean(loadWebDavConnection(localStorage));
     void loadSyncAccount().then(account=>{
       if(!active)return;
       setSyncAccount(account);setSyncAccountChecked(true);
-      if(account&&(requested||stored!=="local")){
-        const provider=stored==="local"?"sites":stored;
-        localStorage.setItem(SYNC_PROVIDER_KEY,provider);
-        setSyncProvider(provider);setWebDavEnabled(provider==="webdav"&&!!loadWebDavConnection(localStorage));setSyncStatus("idle");
-      }else if(stored!=="local"&&!account){
+      const lastBoundEmail=localStorage.getItem(SYNC_ACCOUNT_EMAIL_KEY)?.trim().toLowerCase()||"";
+      const switchedAccount=Boolean(account&&lastBoundEmail&&lastBoundEmail!==account.email.toLowerCase());
+      if(hasWebDav){
+        setSyncProvider("webdav");setWebDavEnabled(true);setSyncStatus("idle");
+      }else if(account&&(requested||stored==="sites")){
+        if(switchedAccount){
+          localStorage.removeItem(SYNC_PROVIDER_KEY);
+          setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");
+          setNotice("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。");
+        }else{
+          localStorage.setItem(SYNC_ACCOUNT_EMAIL_KEY,account.email.toLowerCase());
+          localStorage.setItem(SYNC_PROVIDER_KEY,"sites");
+          setSyncProvider("sites");setWebDavEnabled(false);setSyncStatus("idle");
+        }
+      }else if(stored==="sites"&&!account){
         localStorage.removeItem(SYNC_PROVIDER_KEY);
         setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");
       }
       if(requested){const url=new URL(window.location.href);url.searchParams.delete("sync");window.history.replaceState({},"",`${url.pathname}${url.search}${url.hash}`);}
-    }).catch(()=>{if(active){setSyncAccountChecked(true);setSyncStatus("error");}});
+    }).catch(()=>{
+      if(!active)return;
+      setSyncAccountChecked(true);
+      if(hasWebDav){setSyncProvider("webdav");setWebDavEnabled(true);setSyncStatus("idle");}
+      else if(stored==="sites"){setSyncProvider("sites");setSyncStatus("error");}
+      else setSyncStatus("error");
+    });
     return()=>{active=false;};
   },[]);
   useLayoutEffect(()=>{
     const media=window.matchMedia("(min-width: 900px)");
-    const update=()=>setWideScreen(media.matches);update();media.addEventListener("change",update);
+    const phone=window.matchMedia(MOBILE_LAYOUT_QUERY);
+    const update=()=>{setWideScreen(media.matches);setNarrowScreen(phone.matches);setWindowWidth(window.innerWidth);};update();
+    media.addEventListener("change",update);phone.addEventListener("change",update);window.addEventListener("resize",update);
+    return ()=>{media.removeEventListener("change",update);phone.removeEventListener("change",update);window.removeEventListener("resize",update);};
+  },[]);
+  // The toolbar header exists only in the Gantt layout; re-measure whenever it mounts.
+  useLayoutEffect(()=>{
     const header=headerRef.current;
-    const measure=()=>{if(header){const height=header.getBoundingClientRect().height;setPanelTop(height+12);document.documentElement.style.setProperty("--app-header-height",height+"px");}};
+    if(!header)return;
+    const measure=()=>{const height=header.getBoundingClientRect().height;setPanelTop(height+12);document.documentElement.style.setProperty("--app-header-height",height+"px");};
     measure();
     const observer=new ResizeObserver(measure);
-    if(header)observer.observe(header);
-    return ()=>{media.removeEventListener("change",update);observer.disconnect();document.documentElement.style.removeProperty("--app-header-height");};
-  },[]);
-  const panelMode=editorMode!=="dialog"&&wideScreen;
-  const taskPanelMode=editorMode==="panel"&&wideScreen;
-  const adjacentAnchor=editorMode==="adjacent" ? editorAnchor : null;
-  const rememberSettingsWidth=useCallback((width:number)=>{const next=Math.max(SETTINGS_WIDTH_MIN,Math.min(SETTINGS_WIDTH_MAX,Math.round(width)));settingsWidthRef.current=next;setSettingsWidth(next);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}return next;},[]);
+    observer.observe(header);
+    return ()=>{observer.disconnect();document.documentElement.style.removeProperty("--app-header-height");};
+  },[mobile]);
+  // The mobile layout always edits in a modal sheet; anchored and side editors belong to the Gantt canvas.
+  const panelMode=editorMode!=="dialog"&&wideScreen&&!mobile;
+  const taskPanelMode=editorMode==="panel"&&wideScreen&&!mobile;
+  const adjacentAnchor=editorMode==="adjacent"&&!mobile ? editorAnchor : null;
+  const rememberSettingsWidth=useCallback((width:number)=>{const next=clampSettingsPanelWidth(width,typeof window!=="undefined"?window.innerWidth:1280);settingsWidthRef.current=next;setSettingsWidth(next);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}return next;},[]);
   const captureSettingsWidth=useCallback(()=>{const element=settingsPanelRef.current;if(wideScreen&&element)rememberSettingsWidth(element.getBoundingClientRect().width);},[wideScreen,rememberSettingsWidth]);
+  const startSettingsPanelResize=(event:React.PointerEvent<HTMLButtonElement>)=>{
+    if(!wideScreen)return;
+    event.preventDefault();event.stopPropagation();
+    const startWidth=settingsPanelRef.current?.getBoundingClientRect().width??settingsWidthRef.current;
+    settingsPanelDrag.current={pointerId:event.pointerId,startX:event.clientX,startWidth};
+    setSettingsResizing(true);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const moveSettingsPanelResize=(event:React.PointerEvent<HTMLButtonElement>)=>{
+    const active=settingsPanelDrag.current;if(!active||active.pointerId!==event.pointerId)return;
+    rememberSettingsWidth(active.startWidth+(event.clientX-active.startX));
+  };
+  const endSettingsPanelResize=(event:React.PointerEvent<HTMLButtonElement>)=>{
+    if(settingsPanelDrag.current?.pointerId!==event.pointerId)return;
+    settingsPanelDrag.current=null;setSettingsResizing(false);
+    if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  const keySettingsPanelResize=(event:React.KeyboardEvent<HTMLButtonElement>)=>{
+    if(event.key==="ArrowLeft"){event.preventDefault();rememberSettingsWidth(settingsWidthRef.current-24);}
+    if(event.key==="ArrowRight"){event.preventDefault();rememberSettingsWidth(settingsWidthRef.current+24);}
+  };
   const rememberSettingsNavWidth=useCallback((width:number,layoutWidth:number)=>{const next=clampSettingsNavWidth(width,layoutWidth);settingsNavWidthRef.current=next;setSettingsNavWidth(next);try{localStorage.setItem(SETTINGS_NAV_WIDTH_KEY,String(next));}catch{}return next;},[]);
   const resizeSettingsNav=useCallback((clientX:number)=>{const layout=settingsLayoutRef.current;if(!layout)return;const rect=layout.getBoundingClientRect();rememberSettingsNavWidth(clientX-rect.left,rect.width);},[rememberSettingsNavWidth]);
   const startSettingsNavResize=(event:React.PointerEvent<HTMLButtonElement>)=>{if(event.button!==0||!event.isPrimary)return;event.preventDefault();settingsNavDrag.current={pointerId:event.pointerId};event.currentTarget.setPointerCapture(event.pointerId);resizeSettingsNav(event.clientX);};
@@ -295,6 +367,9 @@ function TimelineWorkspace() {
   });
   const editorPresentation=sidePresentation(panelMode,360);
   const [theme,setTheme]=useState<"light"|"dark"|"system">("system");
+  // Phone-only view preference; the shared completedMode keeps driving the desktop Gantt.
+  const [mobileHideDone,setMobileHideDone]=useState<boolean|null>(()=>typeof window==="undefined"?null:parseFlag(readDevicePref(localStorage,MOBILE_HIDE_DONE_KEY)));
+  const [mobileSettingsPage,setMobileSettingsPage]=useState<MobileSettingsPage>("root");
   const [primaryColor,setPrimaryColor]=useState("#4C7EF3");
   const [collapsedProjectColor,setCollapsedProjectColor]=useState(categoryDefaults.整理);
   const [colors,setColors]=useState<Record<string,string>>(categoryDefaults);
@@ -381,29 +456,38 @@ function TimelineWorkspace() {
   const [rowPreview,setRowPreview]=useState<Task[]|null>(null);
   const rowPreviewRef=useRef<Task[]|null>(null);
   const rowGesture=useRef<{taskId:string;projectId:string;pointerId:number;startY:number;active:boolean;target:string}|null>(null);
+  const ROW_MOTION_MS=220;
+  const ROW_MOTION_EASING="cubic-bezier(.2,.8,.2,1)";
   const rowPositions=useRef(new Map<string,number>());
   const rowAnimations=useRef(new Map<HTMLElement,Animation>());
+  const projectHeights=useRef(new Map<string,number>());
+  const projectHeightAnimations=useRef(new Map<HTMLElement,Animation>());
+  const projectOverlayAnimations=useRef(new Map<HTMLElement,Animation>());
+  const projectEnterAnimations=useRef(new Map<HTMLElement,Animation>());
+  const animatedTransitionTokens=useRef(new Map<string,number>());
   const dragCounterAnimations=useRef(new Map<HTMLElement,Animation>());
   const [rowDrag, setRowDrag] = useState<{ taskId: string; projectId: string } | null>(null);
   const [projectPreview,setProjectPreview]=useState<Project[]|null>(null);
   const projectPreviewRef=useRef<Project[]|null>(null);
   const projectGesture=useRef<{projectId:string;pointerId:number;startY:number;active:boolean;target:string}|null>(null);
   const [projectDrag,setProjectDrag]=useState<string|null>(null);
-  const [notice, setNotice] = useState("");
+  // Only notices for a history change offer the history undo action.
+  const [undoableNotice,setUndoableNotice]=useState("");
+  const notifyUndoable=useCallback((message:string)=>{setNotice(message);setUndoableNotice(message);},[]);
   const importInputRef=useRef<HTMLInputElement>(null);
   const [pendingImport,setPendingImport]=useState<{name:string;state:PersistedState}|null>(null);
   const [pendingProjectDelete,setPendingProjectDelete]=useState<{project:Project;cascade:boolean}|null>(null);
-  type ProjectDeleteBackup={project:Project;index:number;tasks:Array<{task:Task;index:number}>;tracks:TaskTrack[];edges:Dependency[];collapsed:boolean};
   const projectDeleteBackup=useRef<ProjectDeleteBackup|null>(null);
   const [projectUndoSeconds,setProjectUndoSeconds]=useState(0);
   const [noticeHovered,setNoticeHovered]=useState(false);
   useEffect(()=>{if(notice)return;queueMicrotask(()=>setNoticeHovered(false));},[notice]);
-  useEffect(()=>{if(!notice||noticeHovered||projectUndoSeconds>0)return;const timer=setTimeout(()=>setNotice(""),2000);return()=>clearTimeout(timer);},[notice,noticeHovered,projectUndoSeconds]);
+  useEffect(()=>{if(!notice||noticeHovered||projectUndoSeconds>0)return;const timer=setTimeout(()=>setNotice(""),mobile&&notice===undoableNotice?4000:2000);return()=>clearTimeout(timer);},[notice,noticeHovered,projectUndoSeconds,mobile,undoableNotice]);
   useEffect(()=>{if(projectUndoSeconds<=0)return;const timer=setTimeout(()=>setProjectUndoSeconds(value=>Math.max(0,value-1)),1000);return()=>clearTimeout(timer);},[projectUndoSeconds]);
   useEffect(()=>{if(projectUndoSeconds===0)projectDeleteBackup.current=null;},[projectUndoSeconds]);
   const [editError, setEditError] = useState("");
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectColor, setNewProjectColor] = useState(projectPalette[0]);
   const [editingProjectId,setEditingProjectId]=useState<string|null>(null);
   const pendingMenuEditor=useRef<{key:string;open:()=>void}|null>(null);
   const projectNameComposing=useRef(false);
@@ -416,6 +500,16 @@ function TimelineWorkspace() {
   const [editingTrack,setEditingTrack]=useState<TaskTrack|null>(null);
   const [collapsedTracks,setCollapsedTracks]=useState<Set<string>>(new Set());
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
+  type ProjectTransition={
+    token:number;
+    mode:"collapsing"|"expanding";
+    fromHeight:number;
+    toHeight:number;
+    exitingRows:Array<{row:VisibleRow;relTop:number;height:number}>;
+  };
+  const [projectTransitions,setProjectTransitions]=useState<Map<string,ProjectTransition>>(new Map());
+  const projectTransitionTimers=useRef(new Map<string,ReturnType<typeof setTimeout>>());
+  const projectTransitionToken=useRef(0);
   type Insertion={projectId:string;before?:string;top:number;phase:"pending"|"hint"|"ready"};
   const [insertion,setInsertion]=useState<Insertion|null>(null);
   const insertionRef=useRef<Insertion|null>(null);
@@ -443,15 +537,13 @@ function TimelineWorkspace() {
     if(linkMoveFrame.current!==null)cancelAnimationFrame(linkMoveFrame.current);
   },[]);
 
-  useEffect(()=>{
-    const element=settingsPanelRef.current;
-    if(!element||!wideScreen||!settingsOpen)return;
-    const observer=new ResizeObserver(()=>{const width=Math.round(element.getBoundingClientRect().width),next=Math.max(SETTINGS_WIDTH_MIN,Math.min(SETTINGS_WIDTH_MAX,width));if(Math.abs(settingsWidthRef.current-next)<=1)return;settingsWidthRef.current=next;setSettingsWidth(next);setSettingsResizing(true);if(settingsResizeTimer.current)clearTimeout(settingsResizeTimer.current);settingsResizeTimer.current=setTimeout(()=>setSettingsResizing(false),120);try{localStorage.setItem(SETTINGS_WIDTH_KEY,String(next));}catch{}});
-    observer.observe(element);return()=>{observer.disconnect();if(settingsResizeTimer.current)clearTimeout(settingsResizeTimer.current);settingsResizeTimer.current=null;setSettingsResizing(false);};
-  },[wideScreen,settingsOpen]);
   useEffect(()=>{const layout=settingsLayoutRef.current;if(!layout||!settingsOpen||!wideScreen)return;const observer=new ResizeObserver(()=>{const next=clampSettingsNavWidth(settingsNavWidthRef.current,layout.getBoundingClientRect().width);if(next!==settingsNavWidthRef.current)rememberSettingsNavWidth(next,layout.getBoundingClientRect().width);});observer.observe(layout);return()=>observer.disconnect();},[settingsOpen,wideScreen,rememberSettingsNavWidth]);
 
   const applyPersistedState=(state:PersistedState,origin:"restore"|"edit"="restore")=>{
+        projectDeleteBackup.current=null;
+        todoDeleteBackup.current=null;
+        setProjectUndoSeconds(0);setUndoableNotice("");setNotice("");setArchiveUndo(null);
+        setPendingProjectDelete(null);setPendingOccurrenceDelete(null);setScheduleTodo(null);setBarMenu(null);
         if(origin==="restore")localEditTracker.current.restore();
         const restoredTasks=state.tasks as Task[];
         const restored:Schedule = { projects: state.projects as Project[], tasks: restoredTasks, edges: uniqueDependencies(state.edges as Dependency[]), tracks:reconcileTracks(restoredTasks,state.tracks as TaskTrack[]), inbox:restoreInbox(state.inbox) };
@@ -464,7 +556,7 @@ function TimelineWorkspace() {
         setCollapsedTracks(new Set(Array.isArray(state.collapsedTracks)?state.collapsedTracks:[]));
         setCollapsedProjects(new Set(state.collapsed ?? []));
         setEditorMode(restoreEditorMode(state.editorMode));
-        if(["light","dark","system"].includes(state.theme))setTheme(state.theme);
+        setTheme(restoreTheme(readDevicePref(localStorage,THEME_KEY),state.theme));
         setTablePalettes(migrateTablePalettes(state.tablePalettes,state.paletteVersion));
         if(typeof state.primaryColor==="string"&&/^#[0-9a-f]{6}$/i.test(state.primaryColor))setPrimaryColor(state.primaryColor);
         if(typeof state.collapsedProjectColor==="string"&&/^#[0-9a-f]{6}$/i.test(state.collapsedProjectColor))setCollapsedProjectColor(state.collapsedProjectColor);
@@ -472,6 +564,7 @@ function TimelineWorkspace() {
         setCustomColorPresets(restoreCustomColorPresets(state.customColorPresets));
         setAppearance(restoreAppearance(state.appearance));
         setTodayMarkerStyle(restoreTodayMarkerStyle(state.todayMarkerStyle));
+        setPinTodayProjects(typeof state.pinTodayProjects==="boolean"?state.pinTodayProjects:true);
         if(Number.isFinite(state.handleGap))setHandleGap(nearestPreset(state.handleGap,[2,4,8,12]));
         if(Number.isFinite(state.handleWidth))setHandleWidth(nearestPreset(state.handleWidth,[4,6,8,10]));
         if(["thin","regular","thick","bold"].includes(state.edgeLevel))setEdgeLevel(state.edgeLevel);
@@ -491,7 +584,7 @@ function TimelineWorkspace() {
         if(Number.isFinite(state.insertionDelay))setInsertionDelay(nearestPreset(state.insertionDelay,[150,300,600]));
         if(state.inboxCompleted==="show"||state.inboxCompleted==="hide")setInboxCompleted(state.inboxCompleted);
         if(state.inboxGlass!==undefined)setInboxGlass(clampInboxGlass(state.inboxGlass));
-        {const width=storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX)??storedSettingsWidth(state.settingsWidth,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX);if(width!==undefined)rememberSettingsWidth(width);}
+        {const width=storedSettingsWidth(localStorage.getItem(SETTINGS_WIDTH_KEY),SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX)??storedSettingsWidth(state.settingsWidth,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX);if(width!==undefined){settingsWidthRef.current=width;setSettingsWidth(width);}}
         const savedSize=state.inboxSize as {width?:number;height?:number}|undefined;
         if(Number.isFinite(savedSize?.width)&&Number.isFinite(savedSize?.height))setInboxSize({width:Math.max(260,Math.min(720,savedSize!.width!)),height:Math.max(160,Math.min(720,savedSize!.height!))});
         setHistory(historyOf(restored));
@@ -525,13 +618,13 @@ function TimelineWorkspace() {
         const savedProjects = localStorage.getItem("research-gantt-projects");
         const restoredProjects: Project[] = savedProjects ? JSON.parse(savedProjects) : initialProjects();
         const savedTasks = localStorage.getItem("research-gantt-tasks");
-        const legacy: Array<Partial<Task> & { projectId?: string; project?: string; dependsOn?: string }> = savedTasks ? JSON.parse(savedTasks) : [];
+        const legacy: Array<Partial<Task> & { projectId?: string; project?: string; dependsOn?: string; status?: string }> = savedTasks ? JSON.parse(savedTasks) : [];
         if (restoredProjects.length) restored.projects = restoredProjects;
         if (savedTasks) {
           const migrated: Task[] = legacy.map((task, i) => {
             const project = restoredProjects.some(p => p.id === task.projectId) ? task.projectId! : restoredProjects[0]?.id ?? "p1";
             return { id: task.id || createLocalId(), title: task.title || "未命名事项", projectIds: [project], order: { [project]: i },
-              type: (task.type==="其他"?"整理":task.type || task.project || "整理") as TaskType, start: task.start || iso(new Date()), end: task.end || task.start || iso(new Date()), status: task.status || "未开始", milestone: task.milestone };
+              type: (task.type==="其他"?"整理":task.type || task.project || "整理") as TaskType, start: task.start || iso(new Date()), end: task.end || task.start || iso(new Date()), done: task.status === "已完成", milestone: task.milestone };
           });
           restored.tasks = migrated;
           restored.tracks = tracksFromTasks(migrated);
@@ -558,6 +651,7 @@ function TimelineWorkspace() {
     })();
     return()=>{active=false;};
   }, []);
+  useEffect(()=>{if(ready)writeDevicePref(localStorage,THEME_KEY,theme);},[ready,theme]);
   useEffect(()=>{
     if(!ready||!syncAccount)return;
     let active=true;
@@ -569,22 +663,22 @@ function TimelineWorkspace() {
     tasks, edges, tracks, inbox, inboxKind, inboxSort, inboxCollapsed,
     collapsed: [...collapsedProjects], collapsedTracks:[...collapsedTracks], defaultDays,
     allowTaskOverlap, autoConnectionSides, handleWidth, handleGap, edgeLevel, arrowLevel,
-    arrowShape, todayMarkerStyle, personalDefaults, theme, primaryColor, collapsedProjectColor,
+    arrowShape, todayMarkerStyle, pinTodayProjects, personalDefaults, primaryColor, collapsedProjectColor,
     tablePalettes, paletteVersion:2, categoryColors:colors, customColorPresets, appearance,
     editorMode, timelineRowHeight, dayWidth, weekStart, defaultTaskType, hoverSpeed,
     taskHoverHints, completedMode, insertionDelay, inboxCompleted, inboxGlass, inboxSize,
   }), [
     projects, tasks, edges, tracks, inbox, inboxKind, inboxSort, inboxCollapsed,
     collapsedProjects, collapsedTracks, defaultDays, allowTaskOverlap, autoConnectionSides,
-    handleWidth, handleGap, edgeLevel, arrowLevel, arrowShape, todayMarkerStyle,
-    personalDefaults, theme, primaryColor, collapsedProjectColor, tablePalettes, colors,
+    handleWidth, handleGap, edgeLevel, arrowLevel, arrowShape, todayMarkerStyle, pinTodayProjects,
+    personalDefaults, primaryColor, collapsedProjectColor, tablePalettes, colors,
     customColorPresets, appearance, editorMode, timelineRowHeight, dayWidth, weekStart,
     defaultTaskType, hoverSpeed, taskHoverHints, completedMode, insertionDelay, inboxCompleted,
     inboxGlass, inboxSize,
   ]);
   const stateFingerprint = useMemo(() => JSON.stringify(persistedState), [persistedState]);
   useLayoutEffect(() => { renderedSyncState.current = stateFingerprint; }, [stateFingerprint]);
-  syncContextRef.current=`${syncProvider === "webdav" ? webDavScope : syncProvider}:${activeTimelineId}`;
+  syncContextRef.current=`${syncProvider === "webdav" ? webDavScope : `${syncProvider}:${syncAccount?.email.toLowerCase() ?? ""}`}:${activeTimelineId}`;
   const preserveConflictBackup=(document:ScheduleDocument,label:"local"|"cloud")=>{
     try{localStorage.setItem(SYNC_CONFLICT_BACKUP_KEY,JSON.stringify({savedAt:new Date().toISOString(),label,document}));}catch{}
   };
@@ -592,12 +686,29 @@ function TimelineWorkspace() {
     try{localStorage.setItem(SYNC_CONFLICT_BACKUP_KEY,JSON.stringify({savedAt:new Date().toISOString(),label:"merge",documents:{local,cloud}}));}catch{}
   };
   const activeCloudContext=()=>{
-    if(syncProvider==="sites")return {store:new SitesScheduleStore(),scope:"sites"};
+    if(syncProvider==="sites")return {store:new SitesScheduleStore(),scope:syncAccount?`sites:${syncAccount.email.toLowerCase()}`:"sites"};
     if(syncProvider==="webdav"){
       const connection=loadWebDavConnection(localStorage);if(!connection)return null;
       return {store:new WebDavScheduleStore(connection),scope:webDavCheckpointScope(connection)};
     }
     return null;
+  };
+  const verifyActiveSitesAccount=async():Promise<boolean>=>{
+    if(syncProvider!=="sites"||!syncAccount)return true;
+    const liveAccount=await loadSyncAccount();
+    if(!liveAccount){
+      localStorage.removeItem(SYNC_PROVIDER_KEY);
+      setSyncAccount(null);setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
+      setNotice("登录状态已失效，请重新登录后开启云同步。");
+      return false;
+    }
+    if(liveAccount.email.toLowerCase()!==syncAccount.email.toLowerCase()){
+      localStorage.removeItem(SYNC_PROVIDER_KEY);
+      setSyncAccount(liveAccount);setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
+      setNotice("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。");
+      return false;
+    }
+    return true;
   };
   const applyCloudDocument=async(document:ScheduleDocument,serverRevision:CloudRevision,expected:ScheduleDocument,rendered=renderedSyncState.current,scope=syncContextRef.current)=>{
     await saveQueueRef.current;
@@ -616,18 +727,33 @@ function TimelineWorkspace() {
     setLastSyncedAt(new Date().toISOString());setSyncStatus("synced");
   };
   const performCloudSync=async(silent=false)=>{
-    if(!syncAccount||syncProvider==="local"||(syncProvider==="webdav"&&!webDavEnabled)||!ready||!scheduleDocumentRef.current||timelines.find(item=>item.documentId===activeTimelineId)?.temporary)return;
+    const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
+    if(!providerReady||!ready||!scheduleDocumentRef.current)return;
+    const liveIndex=loadTimelineIndex(localStorage);
+    if(liveIndex.find(item=>item.documentId===scheduleDocumentRef.current?.documentId)?.temporary){
+      setTimelines(liveIndex);
+      return;
+    }
     if(cloudSyncRunning.current){cloudSyncQueued.current=true;return;}
     cloudSyncRunning.current=true;if(!silent)setSyncStatus("syncing");
     try{
       await saveQueueRef.current.catch(()=>undefined);
       const local=scheduleDocumentRef.current;if(!local)return;
+      if(!(await verifyActiveSitesAccount()))return;
       const context=activeCloudContext();if(!context)throw new Error("sync_provider_unavailable");
       const checkpoints=new BrowserSyncCheckpointStore(localStorage,context.scope);
       const rendered=renderedSyncState.current,scope=syncContextRef.current;
       const result=await syncScheduleDocument(local,checkpoints.load(local.documentId),context.store);
       await saveQueueRef.current;
       if(scope!==syncContextRef.current)return;
+      if(result.status==="remote-deleted"){
+        checkpoints.clear(local.documentId);
+        const updated=upsertTimeline(localStorage,{documentId:local.documentId,title:local.title||"我的 TimeLine",updatedAt:local.updatedAt,temporary:true,cloudBacked:false});
+        setTimelines(updated);
+        setPendingCloudChoice(null);setSyncStatus("idle");
+        setNotice("这条 TimeLine 已在其他设备从云端删除，当前副本已保留为本地临时文档。");
+        return;
+      }
       if(rendered!==renderedSyncState.current||!sameSyncDocument(local,scheduleDocumentRef.current)){
         if(result.status==="uploaded"||result.status==="current")checkpoints.save(result.checkpoint);
         cloudSyncQueued.current=true;return;
@@ -666,7 +792,7 @@ function TimelineWorkspace() {
       else{checkpoints.save(checkpoint);setLastSyncedAt(checkpoint.syncedAt);setSyncStatus("synced");}
     }catch(error){
       if(error instanceof Error&&error.message==="local_changed_during_sync"){setSyncStatus("idle");}
-      else if(error instanceof SyncRequestError&&error.status===401){setSyncAccount(null);setSyncProvider("local");setWebDavEnabled(false);localStorage.removeItem(SYNC_PROVIDER_KEY);setSyncStatus("local");setNotice("登录状态已失效，请重新登录后开启云同步。");}
+      else if(error instanceof SyncRequestError&&error.status===401&&syncProvider==="sites"){setSyncAccount(null);setSyncProvider("local");setWebDavEnabled(false);localStorage.removeItem(SYNC_PROVIDER_KEY);setSyncStatus("local");setNotice("登录状态已失效，请重新登录后开启云同步。");}
       else if(error instanceof SyncRequestError&&error.code==="webdav_timeline_mismatch"){
         setSyncStatus("error");
         if(!silent)setNotice("WebDAV 文件属于另一条 TimeLine，请在设置中重新连接。");
@@ -686,12 +812,14 @@ function TimelineWorkspace() {
     setSyncDataPreference(next);localStorage.setItem(SYNC_DATA_PREFERENCE_KEY,next);
   };
   const scheduleCloudSync=(delay=1200)=>{
-    if(syncProvider==="local"||!syncAccount||(syncProvider==="webdav"&&!webDavEnabled))return;
+    const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
+    if(!providerReady)return;
     if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
     cloudSyncTimer.current=setTimeout(()=>void performCloudSyncRef.current(),delay);
   };
   const enableCloudSync=()=>{
     if(!syncAccount){window.location.assign("/sync");return;}
+    localStorage.setItem(SYNC_ACCOUNT_EMAIL_KEY,syncAccount.email.toLowerCase());
     localStorage.setItem(SYNC_PROVIDER_KEY,"sites");setWebDavEnabled(false);setSyncProvider("sites");setLastSyncedAt(null);setSyncStatus("idle");
   };
   const disableCloudSync=()=>{
@@ -713,7 +841,6 @@ function TimelineWorkspace() {
     const connection:WebDavConnection={url:webDavService==="nutstore"?NUTSTORE_WEBDAV_URL:webDavUrl,username:webDavUsername,password:webDavPassword};
     const error=validateWebDavConnection(connection);
     if(error){setNotice(t(error==="webdav_credentials_required"?"请填写 WebDAV 账号和应用密码。":error==="webdav_file_url_required"?"WebDAV 地址需要指向一个 JSON 文件。":"请输入有效的 HTTPS WebDAV 文件地址。"));return;}
-    if(!syncAccount){saveWebDavConnection(localStorage,connection);localStorage.setItem(SYNC_PROVIDER_KEY,"webdav");window.location.assign("/sync");return;}
     setWebDavTesting(true);setSyncStatus("syncing");
     try{
       const snapshot = await new WebDavScheduleStore(connection).inspectFile();
@@ -734,6 +861,7 @@ function TimelineWorkspace() {
     try{
       await saveQueueRef.current;
       if(choiceScope!==syncContextRef.current||choiceRendered!==renderedSyncState.current||!sameSyncDocument(choice.local,scheduleDocumentRef.current))throw new Error("stale_sync_choice");
+      if(!(await verifyActiveSitesAccount()))return;
       preserveConflictBackup(choice.remote.document,"cloud");setSyncStatus("syncing");
       const context=activeCloudContext();if(!context)throw new Error("sync_provider_unavailable");
       const snapshot=await context.store.save(choice.local,choice.remote.serverRevision);
@@ -762,6 +890,7 @@ function TimelineWorkspace() {
     try{
       await saveQueueRef.current;
       if(choiceScope!==syncContextRef.current||choiceRendered!==renderedSyncState.current||!sameSyncDocument(choice.local,scheduleDocumentRef.current))throw new Error("stale_sync_choice");
+      if(!(await verifyActiveSitesAccount()))return;
       preserveMergeBackup(choice.local,choice.remote.document);setSyncStatus("syncing");
       const context=activeCloudContext();if(!context)throw new Error("sync_provider_unavailable");
       const merged=mergeScheduleDocuments(choice.local,choice.remote.document,deviceIdRef.current);
@@ -791,11 +920,13 @@ function TimelineWorkspace() {
     }).catch(()=>setNotice("浏览器未能保存，请检查存储空间。"));
   }, [persistedState, stateFingerprint, ready, syncProvider, syncAccount, activeTimelineId]);
   useEffect(()=>{
-    if(ready&&syncProvider!=="local"&&syncAccount&&(syncProvider!=="webdav"||webDavEnabled))scheduleCloudSync(150);
+    const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
+    if(ready&&providerReady)scheduleCloudSync(150);
     return()=>{if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);};
   },[ready,syncProvider,syncAccount,webDavEnabled,webDavScope]);
   useEffect(()=>{
-    if(!ready||!syncAccount||syncProvider==="local"||(syncProvider==="webdav"&&!webDavEnabled))return;
+    const providerReady=syncProvider==="webdav"?webDavEnabled:syncProvider==="sites"&&Boolean(syncAccount);
+    if(!ready||!providerReady)return;
     let disposed=false;
     const check=async()=>{
       if(disposed||remoteCheckRunning.current||cloudSyncRunning.current||document.visibilityState==="hidden")return;
@@ -811,9 +942,23 @@ function TimelineWorkspace() {
     const interval=window.setInterval(()=>void check(),syncProvider==="sites"?SITES_REMOTE_CHECK_INTERVAL:WEBDAV_REMOTE_CHECK_INTERVAL);
     const onFocus=()=>void check();
     const onVisibility=()=>{if(document.visibilityState==="visible")void check();};
-    window.addEventListener("focus",onFocus);window.addEventListener("online",onFocus);document.addEventListener("visibilitychange",onVisibility);
+    const onStorage=(event:StorageEvent)=>{
+      if(syncProvider!=="sites"||!syncAccount)return;
+      if(event.key===SYNC_ACCOUNT_EMAIL_KEY){
+        const nextEmail=(event.newValue||"").trim().toLowerCase();
+        if(nextEmail&&nextEmail!==syncAccount.email.toLowerCase()){
+          if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
+          setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
+          setNotice("检测到切换为新账号，为避免误传原本地数据，请确认后在设置中手动开启云同步。");
+        }
+      }else if(event.key===SYNC_PROVIDER_KEY&&event.newValue!=="sites"){
+        if(cloudSyncTimer.current)clearTimeout(cloudSyncTimer.current);
+        setSyncProvider("local");setWebDavEnabled(false);setSyncStatus("local");setPendingCloudChoice(null);
+      }
+    };
+    window.addEventListener("focus",onFocus);window.addEventListener("online",onFocus);window.addEventListener("storage",onStorage);document.addEventListener("visibilitychange",onVisibility);
     void check();
-    return()=>{disposed=true;window.clearInterval(interval);window.removeEventListener("focus",onFocus);window.removeEventListener("online",onFocus);document.removeEventListener("visibilitychange",onVisibility);};
+    return()=>{disposed=true;window.clearInterval(interval);window.removeEventListener("focus",onFocus);window.removeEventListener("online",onFocus);window.removeEventListener("storage",onStorage);document.removeEventListener("visibilitychange",onVisibility);};
   },[ready,syncProvider,syncAccount,webDavEnabled,webDavScope,activeTimelineId]);
   useEffect(() => {
     const context = (document as unknown as { modelContext?: { registerTool: (tool: unknown, options?: { signal?: AbortSignal }) => void | Promise<void> } }).modelContext;
@@ -842,7 +987,7 @@ function TimelineWorkspace() {
         if (!activeProjects.some(project => project.id === projectId) || !projectId) throw new Error("项目不存在");
         if (!value.title?.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(value.start || "") || !/^\d{4}-\d{2}-\d{2}$/.test(value.end || "")) throw new Error("事项名称与日期格式无效");
         const normalizedEnd=value.end! < value.start! ? value.start! : value.end!;
-        const task: Task = { id: createLocalId(), title: value.title.trim(), start: value.start!, end: normalizedEnd, projectIds: [projectId], order: { [projectId]: tasks.length }, type: value.type || defaultTaskType, status: statusForRange(value.start!,normalizedEnd) };
+        const task: Task = { id: createLocalId(), title: value.title.trim(), start: value.start!, end: normalizedEnd, projectIds: [projectId], order: { [projectId]: tasks.length }, type: value.type || defaultTaskType, done: false };
         changeSchedule(current => ({ ...current, tasks: [...current.tasks, task] }));
         return { id: task.id, status: "created" };
       },
@@ -859,7 +1004,7 @@ function TimelineWorkspace() {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element); return () => observer.disconnect();
-  }, []);
+  }, [mobile]);
   const frozenWidth=PROJECT_COLUMN_WIDTH+displayedTaskColumnWidth;
   const cellWidth = zoom === "day" ? dayWidth : zoom==="week"?dayWidth*82/54:dayWidth/9;
   const stepDays = zoom === "week" ? 7 : 1;
@@ -867,19 +1012,22 @@ function TimelineWorkspace() {
   const dates = useMemo(() => Array.from({ length: cellCount }, (_, i) => addDays(anchor, i * stepDays)), [anchor, cellCount, stepDays]);
   const calendarDays=useMemo(()=>Array.from({length:cellCount*stepDays},(_,i)=>addDays(anchor,i)),[anchor,cellCount,stepDays]);
   const agendaDates = useMemo(() => calendarDays.map(iso), [calendarDays]);
-  const visibleOccurrences = useMemo(() => new Map(activeTasks.filter(task=>task.recurrence).map(task=>
-    [task.id, occurrencesInRange(task, agendaDates[0], agendaDates[agendaDates.length - 1])] as const)), [activeTasks, agendaDates]);
-  const occurrenceLookup = useMemo(() => {
-    const map = new Map<string,{seriesId:string; occurrence:Occurrence}>();
-    for(const [seriesId,items] of visibleOccurrences) for(const occurrence of items) {
-      map.set(occurrenceKey(seriesId,occurrence.scheduled),{seriesId,occurrence});
+  const agendaEntries = useMemo(() => expandEntries(activeTasks.filter(task => taskInProjectView(task, visibleProjects)),
+    agendaDates[0], agendaDates[agendaDates.length - 1]), [activeTasks, visibleProjects, agendaDates]);
+  const todoWindow = useMemo(() => todoEntries(activeTasks, todayKey), [activeTasks, todayKey]);
+  const occurrenceLookup = useMemo(() => indexOccurrences(agendaEntries, todoWindow), [agendaEntries, todoWindow]);
+  const visibleOccurrences = useMemo(() => {
+    const bySeries = new Map<string, OccurrenceEntry[]>();
+    for (const entry of agendaEntries.filter(isOccurrence)) {
+      const items = bySeries.get(entry.seriesId);
+      if (items) items.push(entry); else bySeries.set(entry.seriesId, [entry]);
     }
-    return map;
-  }, [visibleOccurrences]);
-  const agendaTasks = useMemo(() => activeTasks.flatMap(task => {
-    const occurrences = visibleOccurrences.get(task.id);
-    return occurrences ? occurrences.map(({scheduled,task: item})=>({...item,id:occurrenceKey(task.id,scheduled),rowId:rowId(task)})) : [task];
-  }), [activeTasks, visibleOccurrences]);
+    return bySeries;
+  }, [agendaEntries]);
+  const selectedOccurrence = selectedTask ? occurrenceLookup.get(selectedTask) : undefined;
+  const selectedSource = activeTasks.find(task => task.id === selectedTask && !task.recurrence);
+  const selectedEntry = useMemo(() => selectedOccurrence ?? (selectedSource
+    ? {key:selectedSource.id, seriesId:selectedSource.id, task:selectedSource} : undefined), [selectedOccurrence, selectedSource]);
   const monthGroups = useMemo(() => calendarDays.reduce<Array<{ key: string; date: Date; count: number }>>((groups, date) => {
     const key = format(date, "yyyy-MM");
     const current = groups[groups.length - 1];
@@ -887,19 +1035,25 @@ function TimelineWorkspace() {
     else groups.push({ key, date, count: 1 });
     return groups;
   }, []), [calendarDays]);
-  const displayedProjects=projectPreview?.filter(project=>!project.archivedAt)??activeProjects;
+  const todayProjectIds=useMemo(()=>projectsWithTodayTasks(activeTasks,todayKey),[activeTasks,todayKey]);
+  const overdueProjectIds=useMemo(()=>projectsWithOverdueTasks(activeTasks,todayKey),[activeTasks,todayKey]);
+  const displayedProjects=useMemo(()=>{
+    const visibleList=(projectPreview??activeProjects).filter(project=>visibleProjects.has(project.id));
+    return orderProjectsForToday(visibleList,todayProjectIds,overdueProjectIds,pinTodayProjects);
+  },[projectPreview,activeProjects,visibleProjects,todayProjectIds,overdueProjectIds,pinTodayProjects]);
+  const visiblePinnedCount=useMemo(()=>displayedProjects.filter(project=>projectPinTier(project.id,todayProjectIds,overdueProjectIds)!=="other").length,[displayedProjects,todayProjectIds,overdueProjectIds]);
   const trackById=useMemo(()=>new Map(tracks.map(track=>[track.id,track])),[tracks]);
   const trackFor=(task:Task)=>trackById.get(rowId(task))??{id:rowId(task),title:task.title,type:task.type};
   const displayedTasks=useMemo(()=>rowPreview ? visibleProjectTasks(rowPreview,projects,tracks) : activeTasks,[rowPreview,projects,tracks,activeTasks]);
   const projectGroups=useMemo(()=>displayedProjects.map(project=>{
-    const items=displayedTasks.filter(task=>task.projectIds.includes(project.id)&&(completedMode!=="hide"||task.recurrence||task.status!=="已完成"||task.id===locatedTask)).sort((a,b)=>(a.order[project.id]??0)-(b.order[project.id]??0));
+    const items=displayedTasks.filter(task=>task.projectIds.includes(project.id)&&(completedMode!=="hide"||task.recurrence||!task.done||task.id===locatedTask)).sort((a,b)=>(a.order[project.id]??0)-(b.order[project.id]??0));
     const groups=new Map<string,Task[]>();for(const task of items){const id=rowId(task);groups.set(id,[...(groups.get(id)??[]),task]);}
     return {project,tasks:items,rows:[...groups.values()]};
   }),[displayedProjects,displayedTasks,completedMode,locatedTask]);
   const baseRows=useMemo(()=>projectGroups.flatMap(group=>{
     const rows=buildProjectRows(group,collapsedProjects.has(group.project.id),collapsedTracks);
     return rows.map(row=>row.kind==="summary" ? {...row,tasks:row.tasks.flatMap(task=>task.recurrence
-      ? (visibleOccurrences.get(task.id)??[]).map(item=>item.task).filter(item=>item.status!=="已完成")
+      ? (visibleOccurrences.get(task.id)??[]).map(item=>item.task).filter(item=>!item.done)
       : [task])} : row);
   }),[projectGroups,collapsedProjects,collapsedTracks,visibleOccurrences]);
   const visibleRows=useMemo<VisibleRow[]>(()=>{
@@ -911,6 +1065,16 @@ function TimelineWorkspace() {
   const rowHeight=(row:VisibleRow)=>row.kind==="insert"?(row.phase==="hint"?timelineRowHeight/4:timelineRowHeight):row.kind==="add"?layoutTokens.addRowHeight:row.kind==="summary"||(row.kind==="empty"&&collapsedProjects.has(row.project.id))?COLLAPSED_PROJECT_HEIGHT:timelineRowHeight;
   const rowTops=useMemo(()=>visibleRows.reduce<{tops:number[];next:number}>((result,row)=>({tops:[...result.tops,result.next],next:result.next+rowHeight(row)}),{tops:[],next:0}).tops,[visibleRows,timelineRowHeight]);
   const rowsHeight=visibleRows.reduce((sum,row)=>sum+rowHeight(row),0);
+  const projectBounds=useMemo(()=>{
+    const map=new Map<string,{top:number;height:number}>();
+    let cursor=0;
+    for(const group of projectGroups){
+      const height=visibleRows.filter(row=>row.project.id===group.project.id).reduce((sum,row)=>sum+rowHeight(row),0);
+      map.set(group.project.id,{top:cursor,height});
+      cursor+=height;
+    }
+    return map;
+  },[projectGroups,visibleRows,timelineRowHeight,collapsedProjects]);
   const rowAtY=(y:number)=>visibleRows.findIndex((row,index)=>y>=rowTops[index]&&y<rowTops[index]+rowHeight(row));
   const dragOffset=(id:string)=>{
     if(!drag||drag.id!==id)return 0;
@@ -956,13 +1120,13 @@ function TimelineWorkspace() {
         rowAnimations.current.get(element)?.cancel();
         rowAnimations.current.delete(element);
         if(!reducedMotion&&Math.abs(offset)>.1){
-          const animation=element.animate([{transform:`translateY(${offset}px)`},{transform:"translateY(0)"}],{duration:180,easing:"cubic-bezier(.2,.8,.2,1)"});
+          const animation=element.animate([{transform:`translateY(${offset}px)`},{transform:"translateY(0)"}],{duration:ROW_MOTION_MS,easing:ROW_MOTION_EASING});
           rowAnimations.current.set(element,animation);
           // Keep the grabbed block under the pointer while its source row makes room.
           if(drag)element.querySelectorAll<HTMLElement>("[data-task-motion]").forEach(child=>{
             if(child.dataset.taskMotion!==drag.id)return;
             dragCounterAnimations.current.get(child)?.cancel();
-            const counter=child.animate([{transform:`translateY(${-offset}px)`},{transform:"translateY(0)"}],{duration:180,easing:"cubic-bezier(.2,.8,.2,1)"});
+            const counter=child.animate([{transform:`translateY(${-offset}px)`},{transform:"translateY(0)"}],{duration:ROW_MOTION_MS,easing:ROW_MOTION_EASING});
             dragCounterAnimations.current.set(child,counter);
             counter.onfinish=()=>{if(dragCounterAnimations.current.get(child)===counter)dragCounterAnimations.current.delete(child);};
           });
@@ -970,10 +1134,84 @@ function TimelineWorkspace() {
         }
       }
     });
+    const nextHeights=new Map<string,number>();
+    document.querySelectorAll<HTMLElement>("[data-project-card]").forEach(element=>{
+      const id=element.dataset.projectCard!;
+      const targetHeight=Number(element.dataset.projectHeight ?? element.offsetHeight);
+      nextHeights.set(id,targetHeight);
+      const prevHeight=projectHeights.current.get(id);
+      if(prevHeight!==undefined&&prevHeight!==targetHeight){
+        const visualHeight=element.getBoundingClientRect().height;
+        projectHeightAnimations.current.get(element)?.cancel();
+        projectHeightAnimations.current.delete(element);
+        if(!reducedMotion&&Math.abs(visualHeight-targetHeight)>.5){
+          const animation=element.animate([{height:`${visualHeight}px`},{height:`${targetHeight}px`}],{duration:ROW_MOTION_MS,easing:ROW_MOTION_EASING});
+          projectHeightAnimations.current.set(element,animation);
+          animation.onfinish=()=>{if(projectHeightAnimations.current.get(element)===animation)projectHeightAnimations.current.delete(element);};
+        }
+      }
+    });
+    projectHeights.current=nextHeights;
+    if(!reducedMotion&&projectTransitions.size>0){
+      for(const [projectId,transition] of projectTransitions){
+        if(animatedTransitionTokens.current.get(projectId)===transition.token)continue;
+        animatedTransitionTokens.current.set(projectId,transition.token);
+        const escapedId=CSS.escape(projectId);
+        document.querySelectorAll<HTMLElement>(`[data-project-transition="${escapedId}"]`).forEach(overlay=>{
+          projectOverlayAnimations.current.get(overlay)?.cancel();
+          const inner=overlay.querySelector<HTMLElement>("[data-project-transition-inner]");
+          if(transition.mode==="collapsing"){
+            const heightAnim=overlay.animate([{height:`${transition.fromHeight}px`},{height:`${transition.toHeight}px`}],{duration:ROW_MOTION_MS,easing:ROW_MOTION_EASING,fill:"forwards"});
+            projectOverlayAnimations.current.set(overlay,heightAnim);
+            heightAnim.onfinish=()=>{if(projectOverlayAnimations.current.get(overlay)===heightAnim)projectOverlayAnimations.current.delete(overlay);};
+            if(inner){
+              inner.animate([{opacity:1,transform:"translateY(0)"},{opacity:0,transform:"translateY(-6px)"}],{duration:Math.round(ROW_MOTION_MS*.78),easing:"ease-out",fill:"forwards"});
+            }
+          }else{
+            const fadeAnim=overlay.animate([{opacity:1},{opacity:0}],{duration:Math.round(ROW_MOTION_MS*.65),easing:"ease-out",fill:"forwards"});
+            projectOverlayAnimations.current.set(overlay,fadeAnim);
+            fadeAnim.onfinish=()=>{if(projectOverlayAnimations.current.get(overlay)===fadeAnim)projectOverlayAnimations.current.delete(overlay);};
+          }
+        });
+        document.querySelectorAll<HTMLElement>(`[data-row-project="${escapedId}"]`).forEach(rowEl=>{
+          projectEnterAnimations.current.get(rowEl)?.cancel();
+          if(transition.mode==="collapsing"){
+            const fadeIn=rowEl.animate([{opacity:0},{opacity:1}],{duration:ROW_MOTION_MS,easing:"ease-out"});
+            projectEnterAnimations.current.set(rowEl,fadeIn);
+            fadeIn.onfinish=()=>{if(projectEnterAnimations.current.get(rowEl)===fadeIn)projectEnterAnimations.current.delete(rowEl);};
+          }else{
+            const relTop=Number(rowEl.dataset.rowRelTop??0);
+            const rowH=Number(rowEl.dataset.rowHeight??rowEl.offsetHeight);
+            const clipBottom=Math.max(0,rowH-transition.fromHeight);
+            const enterAnim=rowEl.animate([
+              {transform:`translateY(${-relTop}px)`,clipPath:`inset(0 0 ${clipBottom}px 0)`,opacity:0},
+              {transform:"translateY(0)",clipPath:"inset(0 0 0px 0)",opacity:1},
+            ],{duration:ROW_MOTION_MS,easing:ROW_MOTION_EASING});
+            projectEnterAnimations.current.set(rowEl,enterAnim);
+            enterAnim.onfinish=()=>{if(projectEnterAnimations.current.get(rowEl)===enterAnim)projectEnterAnimations.current.delete(rowEl);};
+          }
+        });
+      }
+    }
+    for(const key of animatedTransitionTokens.current.keys()){if(!projectTransitions.has(key))animatedTransitionTokens.current.delete(key);}
     for(const [element,animation] of rowAnimations.current)if(!element.isConnected){animation.cancel();rowAnimations.current.delete(element);}
+    for(const [element,animation] of projectHeightAnimations.current)if(!element.isConnected){animation.cancel();projectHeightAnimations.current.delete(element);}
+    for(const [element,animation] of projectOverlayAnimations.current)if(!element.isConnected){animation.cancel();projectOverlayAnimations.current.delete(element);}
+    for(const [element,animation] of projectEnterAnimations.current)if(!element.isConnected){animation.cancel();projectEnterAnimations.current.delete(element);}
     rowPositions.current=next;
-  },[visibleRows,drag?.id]);
-  useEffect(()=>()=>{for(const animation of [...rowAnimations.current.values(),...dragCounterAnimations.current.values()])animation.cancel();rowAnimations.current.clear();dragCounterAnimations.current.clear();},[]);
+  },[visibleRows,drag?.id,projectTransitions]);
+  useEffect(()=>()=>{
+    for(const timer of projectTransitionTimers.current.values())clearTimeout(timer);
+    projectTransitionTimers.current.clear();
+    for(const animation of [
+      ...rowAnimations.current.values(),
+      ...projectHeightAnimations.current.values(),
+      ...projectOverlayAnimations.current.values(),
+      ...projectEnterAnimations.current.values(),
+      ...dragCounterAnimations.current.values(),
+    ])animation.cancel();
+    rowAnimations.current.clear();projectHeightAnimations.current.clear();projectOverlayAnimations.current.clear();projectEnterAnimations.current.clear();dragCounterAnimations.current.clear();
+  },[]);
   useEffect(()=>{
     const element=viewport.current;if(!element)return;
     const onWheel=(event:WheelEvent)=>{
@@ -990,7 +1228,7 @@ function TimelineWorkspace() {
     };
     element.addEventListener("wheel",onWheel,{passive:false});
     return()=>element.removeEventListener("wheel",onWheel);
-  },[cellCount,cellWidth,frozenWidth,stepDays]);
+  },[cellCount,cellWidth,frozenWidth,stepDays,mobile]);
   const startPan = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary || event.button !== 0 || (event.target as Element).closest('button,input,select,textarea,[role="button"],[role="separator"]')) return;
     event.preventDefault(); suppressPanClick.current = false;
@@ -1049,15 +1287,16 @@ function TimelineWorkspace() {
     flushSync(()=>{setAnchor(addDays(startOfDay(date),-leadingDays));setScrollOffset(0);});
     if(viewport.current)viewport.current.scrollLeft=0;
   };
-  const locateTaskFromAgenda=(task:Task)=>{
+  const locateTaskFromAgenda=(entry:AgendaEntry)=>{
+    const task=entry.task;
     setSelectedTask(null);setSelectedEdge(null);setHoveredTask(null);setHoveredEdge(null);
     setCollapsedProjects(current=>{const next=new Set(current);for(const projectId of task.projectIds)next.delete(projectId);return next;});
     expandTrack(rowId(task));
-    setLocatedTask(task.id);
+    setLocatedTask(entry.key);
     focusDate(new Date(task.start+"T00:00:00"),zoom==="month"?0:2);
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       const root=viewport.current;
-      const target=[...document.querySelectorAll<HTMLElement>("button.task-body[data-task-motion]")].find(element=>element.dataset.taskMotion===task.id);
+      const target=[...document.querySelectorAll<HTMLElement>("button.task-body[data-task-motion]")].find(element=>element.dataset.taskMotion===entry.key);
       if(!root||!target)return;
       const rootRect=root.getBoundingClientRect(),targetRect=target.getBoundingClientRect();
       const tokens=getComputedStyle(document.documentElement);
@@ -1067,7 +1306,7 @@ function TimelineWorkspace() {
       root.scrollTo({top:Math.max(0,top),behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
     }));
     if(locateTaskTimer.current)clearTimeout(locateTaskTimer.current);
-    locateTaskTimer.current=setTimeout(()=>setLocatedTask(current=>current===task.id?null:current),1400);
+    locateTaskTimer.current=setTimeout(()=>setLocatedTask(current=>current===entry.key?null:current),1400);
   };
   useEffect(()=>()=>{if(locateTaskTimer.current)clearTimeout(locateTaskTimer.current);},[]);
   useEffect(()=>{
@@ -1088,15 +1327,19 @@ function TimelineWorkspace() {
     const start=differenceInCalendarDays(new Date(task.start+"T00:00:00"),anchor)/stepDays;
     const end=(differenceInCalendarDays(new Date(task.end+"T00:00:00"),anchor)+1)/stepDays;
     const right=scrollOffset+Math.max(0,viewportWidth-frozenWidth);
-    const side=foldedSide(start*cellWidth,end*cellWidth,scrollOffset,right,task.status==="已完成",!!task.milestone);
+    const side=foldedSide(start*cellWidth,end*cellWidth,scrollOffset,right,task.done,!!task.milestone);
     if(side){
       const row=visibleRows.find(row=>row.kind==="task"&&row.tasks.some(item=>item.id===task.id));
-      const hidden=row?.kind==="task"?row.tasks.filter(item=>foldedSide(differenceInCalendarDays(new Date(item.start+"T00:00:00"),anchor)*cellWidth/stepDays,(differenceInCalendarDays(new Date(item.end+"T00:00:00"),anchor)+1)*cellWidth/stepDays,scrollOffset,right,item.status==="已完成",!!item.milestone)===side):[];
-      const index=Math.max(0,hidden.findIndex(item=>item.id===task.id));
+      const span=(item:Task)=>[differenceInCalendarDays(new Date(item.start+"T00:00:00"),anchor)*cellWidth/stepDays,(differenceInCalendarDays(new Date(item.end+"T00:00:00"),anchor)+1)*cellWidth/stepDays] as const;
+      // Farthest-first so slot 0 hugs the viewport edge and nearer tasks sit inward.
+      const hidden=(row?.kind==="task"?row.tasks.filter(item=>{const [a,b]=span(item);return foldedSide(a,b,scrollOffset,right,item.done,!!item.milestone)===side;}):[])
+        .sort((a,b)=>side==="future"?b.start.localeCompare(a.start)||a.id.localeCompare(b.id):a.end.localeCompare(b.end)||a.id.localeCompare(b.id));
+      const {slot,overflow,lead}=foldedSlot(Math.max(0,hidden.findIndex(item=>item.id===task.id)),hidden.length);
       const width=cellWidth/stepDays*FOLDED_PLACEHOLDER_FRACTION;
-      return {left:side==="past"?scrollOffset+index*width:right-(index+1)*width,width,placeholder:side};
+      const merged=overflow?hidden.slice(0,overflow):[];
+      return {left:side==="past"?scrollOffset+slot*width:right-(slot+1)*width,width,placeholder:side,overflow,lead,merged};
     }
-    return {left:start*cellWidth,width:task.milestone?28:taskBarWidth((end-start)*stepDays,cellWidth/stepDays),placeholder:null};
+    return {left:start*cellWidth,width:task.milestone?28:taskBarWidth((end-start)*stepDays,cellWidth/stepDays),placeholder:null,overflow:0,lead:true,merged:[] as Task[]};
   };
   const saveOnEnter = (event:React.KeyboardEvent<HTMLElement>,save:()=>void) => {
     if(event.key!=="Enter"||event.defaultPrevented||event.repeat||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||event.shiftKey||event.ctrlKey||event.altKey||event.metaKey)return;
@@ -1141,14 +1384,14 @@ function TimelineWorkspace() {
   const saveProject = () => {
     const name = newProjectName.trim();
     if (!name || projects.some(project => project.id!==editingProjectId&&project.name.toLocaleLowerCase() === name.toLocaleLowerCase())) return;
-    if(editingProjectId){changeSchedule(current=>({...current,projects:current.projects.map(project=>project.id===editingProjectId?{...project,name}:project)}));setEditingProjectId(null);setNewProjectName("");setNewProjectOpen(false);return;}
+    if(editingProjectId){changeSchedule(current=>({...current,projects:current.projects.map(project=>project.id===editingProjectId?{...project,name,color:newProjectColor}:project)}));setEditingProjectId(null);setNewProjectName("");setNewProjectOpen(false);return;}
     const projectId = createLocalId();
-    changeSchedule(current => ({ ...current, projects: [...current.projects, { id: projectId, name, color: nextProjectColor(current.projects.length) }] }));
+    changeSchedule(current => ({ ...current, projects: [...current.projects, { id: projectId, name, color: newProjectColor }] }));
     setNewProjectName("");
     setNewProjectOpen(false);
   };
-  const openNewProject=()=>{setEditingProjectId(null);setNewProjectName("");setEditing(null);setSettingsOpen(false);setNewProjectOpen(true);};
-  const openRenameProject=(project:Project)=>{setEditingProjectId(project.id);setNewProjectName(project.name);setEditing(null);setSettingsOpen(false);setNewProjectOpen(true);};
+  const openNewProject=()=>{setEditingProjectId(null);setNewProjectName("");setNewProjectColor(nextProjectColor(projects.length));setEditing(null);setSettingsOpen(false);setNewProjectOpen(true);};
+  const openRenameProject=(project:Project)=>{setEditingProjectId(project.id);setNewProjectName(project.name);setNewProjectColor(project.color);setEditing(null);setSettingsOpen(false);setNewProjectOpen(true);};
   const openTrackEditor=(track:TaskTrack)=>{setEditingTrack({...track});setEditing(null);setSettingsOpen(false);setNewProjectOpen(false);};
   const commitTrack=(target:TaskTrack,archive:boolean)=>{
     const title=target.title.trim()||t("未命名任务轨");
@@ -1164,6 +1407,7 @@ function TimelineWorkspace() {
     setEditingTrack(null);
   };
   const saveTrack=(archive=false)=>{if(editingTrack)commitTrack(editingTrack,archive);};
+  const openSyncSettings=()=>{setSettingsCategory("sync");setMobileSettingsPage("sync");setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);};
   const openSettingsAfterMenu=(key:string)=>{
     pendingMenuEditor.current={key,open:()=>{setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}};
   };
@@ -1179,24 +1423,16 @@ function TimelineWorkspace() {
     if(!pendingProjectDelete)return;
     const {project,cascade}=pendingProjectDelete;
     const result=deleteProjectContent(tasks,edges,project.id,cascade);
-    const affectedTasks=tasks.flatMap((task,index)=>task.projectIds.includes(project.id)?[{task,index}]:[]);
-    const affectedRows=new Set(affectedTasks.map(({task})=>rowId(task)));
-    projectDeleteBackup.current={project,index:projects.findIndex(item=>item.id===project.id),tasks:affectedTasks,tracks:tracks.filter(track=>affectedRows.has(track.id)),edges:cascade?edges.filter(edge=>result.edges.every(item=>item.id!==edge.id)):[],collapsed:collapsedProjects.has(project.id)};
+    projectDeleteBackup.current=projectDeletionBackup(history.present,activeTimelineId,project,cascade,collapsedProjects.has(project.id));
     changeSchedule(current=>{const next=deleteProjectContent(current.tasks,current.edges,project.id,cascade);return {...current,projects:current.projects.filter(item=>item.id!==project.id),tasks:next.tasks,edges:next.edges};});
     setCollapsedProjects(current=>{const next=new Set(current);next.delete(project.id);return next;});
     setSelectedTask(null);setSelectedEdge(null);setPendingProjectDelete(null);setProjectUndoSeconds(5);
     setNotice(cascade?t("已删除“{0}”及其中 {1} 个事项。",project.name,result.affectedCount):t("已删除“{0}”，{1} 个事项已移至未分类。",project.name,result.unclassifiedCount));
   };
   const undoProjectDelete=()=>{
-    const backup=projectDeleteBackup.current;if(!backup)return;
-    changeSchedule(current=>{
-      const projects=current.projects.some(project=>project.id===backup.project.id)?current.projects:[...current.projects.slice(0,Math.max(0,backup.index)),backup.project,...current.projects.slice(Math.max(0,backup.index))];
-      const originals=new Map(backup.tasks.map(({task})=>[task.id,task]));
-      const tasks=current.tasks.map(task=>originals.get(task.id)??task);
-      for(const {task,index} of backup.tasks.sort((a,b)=>a.index-b.index))if(!tasks.some(item=>item.id===task.id))tasks.splice(Math.min(index,tasks.length),0,task);
-      const trackIds=new Set(current.tracks.map(track=>track.id));
-      return {...current,projects,tasks,tracks:[...current.tracks,...backup.tracks.filter(track=>!trackIds.has(track.id))],edges:uniqueDependencies([...current.edges,...backup.edges])};
-    });
+    const backup=projectDeleteBackup.current;
+    if(!backup || backup.documentId!==activeTimelineId)return;
+    changeSchedule(current=>restoreDeletedProject(current,backup,activeTimelineId));
     if(backup.collapsed)setCollapsedProjects(current=>new Set(current).add(backup.project.id));
     projectDeleteBackup.current=null;setProjectUndoSeconds(0);setNotice("已撤回项目删除。");
   };
@@ -1297,12 +1533,12 @@ function TimelineWorkspace() {
     changeSchedule(current => ({...current, tasks: current.tasks.filter(task => task.id !== id),
       edges: current.edges.filter(edge => edge.source.taskId !== id && edge.target.taskId !== id)}));
     setSelectedTask(null); setHoveredTask(null);
-    setNotice("事项及其关系已删除。Ctrl+Z 可撤销。");
-  }, [changeSchedule]);
+    notifyUndoable("事项及其关系已删除。");
+  }, [changeSchedule, notifyUndoable]);
   const requestOccurrenceDelete = useCallback((id: string, startTodoUndo?: () => void) => {
     const entry = occurrenceLookup.get(id);
     if (!entry) return false;
-    setPendingOccurrenceDelete({seriesId: entry.seriesId, slot: entry.occurrence.scheduled, title: entry.occurrence.task.title, startTodoUndo});
+    setPendingOccurrenceDelete({seriesId: entry.seriesId, slot: entry.slot, title: entry.task.title, startTodoUndo});
     return true;
   }, [occurrenceLookup, setPendingOccurrenceDelete]);
   const confirmOccurrenceDelete = (scope: OccurrenceScope) => {
@@ -1319,7 +1555,7 @@ function TimelineWorkspace() {
     }
     removeOccurrence(seriesId, slot, scope);
     setEditing(null); setEditingEdges([]);
-    setNotice(scope === "single" ? "已删除本次。Ctrl+Z 可撤销。" : "已删除本次及以后。Ctrl+Z 可撤销。");
+    notifyUndoable(scope === "single" ? "已删除本次。" : "已删除本次及以后。");
   };
   const taskClipboardRef=useRef<TaskClipboardPayload|null>(null);
   const rememberTaskClipboard=useCallback((payload:TaskClipboardPayload|null)=>{
@@ -1334,12 +1570,12 @@ function TimelineWorkspace() {
     return payload;
   },[]);
   const copySelectedTask=useCallback((kind:"copy"|"cut")=>{
-    const occurrence=selectedTask ? occurrenceLookup.get(selectedTask)?.occurrence : undefined;
+    const occurrence=selectedTask ? occurrenceLookup.get(selectedTask) : undefined;
     const task=occurrence ? {...occurrence.task,id:createLocalId(),recurrence:undefined,rowId:rowId(occurrence.task)} : tasks.find(item=>item.id===selectedTask);
     if(!task || !selectedTask)return;
     rememberTaskClipboard({version:1,kind,sourceDocumentId:activeTimelineId,task:copyTaskSnapshot(task),edges:kind==="cut"?edges.filter(edge=>edge.source.taskId===task.id||edge.target.taskId===task.id).map(edge=>({...edge,source:{...edge.source},target:{...edge.target},outputIds:edge.outputIds?[...edge.outputIds]:undefined})):undefined});
     if(kind==="cut"){
-      if (occurrence) removeOccurrence(occurrence.task.id, occurrence.scheduled, "single");
+      if (occurrence) removeOccurrence(occurrence.task.id, occurrence.slot, "single");
       else deleteTask(selectedTask);
       setNotice(t("已剪切事项“{0}”，可切换 TimeLine 后粘贴。",t(task.title)));
     }else setNotice(t("已复制事项“{0}”。",t(task.title)));
@@ -1348,7 +1584,7 @@ function TimelineWorkspace() {
     const payload=readTaskClipboard();
     if(!payload){setNotice("没有可粘贴的事项。");return;}
     const activeAnchor=pasteAnchor?.documentId===activeTimelineId&&activeProjects.some(project=>project.id===pasteAnchor.projectId)?pasteAnchor:null;
-    const selected=agendaTasks.find(task=>task.id===selectedTask)??tasks.find(task=>task.id===selectedTask);
+    const selected=selectedEntry?.task;
     const projectId=activeAnchor?.projectId??selected?.projectIds.find(id=>activeProjects.some(project=>project.id===id))??payload.task.projectIds.find(id=>activeProjects.some(project=>project.id===id))??activeProjects[0]?.id;
     if(!projectId){setNotice("请先创建项目，再粘贴事项。");return;}
     const pasted=taskFromClipboard({payload,tasks,selectedTask:selected,anchor:activeAnchor?{start:activeAnchor.date,rowId:activeAnchor.rowId,order:activeAnchor.order}:undefined,projectId,currentDocumentId:activeTimelineId,allowOverlap:allowTaskOverlap,createId:createLocalId});
@@ -1362,7 +1598,19 @@ function TimelineWorkspace() {
     if(payload.kind==="cut")rememberTaskClipboard(null);
     setSelectedTask(pasted.id);setSelectedEdge(null);setHoveredTask(null);setPasteAnchor(null);
     setNotice(activeAnchor&&pasted.start!==activeAnchor.date?t("点击位置有重叠，已从 {0} 开始粘贴“{1}”。",pasted.start,t(pasted.title)):t("已粘贴事项“{0}”。",t(pasted.title)));
-  },[activeTimelineId,allowTaskOverlap,changeSchedule,pasteAnchor,activeProjects,readTaskClipboard,rememberTaskClipboard,selectedTask,t,tasks,agendaTasks]);
+  },[activeTimelineId,allowTaskOverlap,changeSchedule,pasteAnchor,activeProjects,readTaskClipboard,rememberTaskClipboard,t,tasks,selectedEntry]);
+  const stepHistory = useCallback((direction: "undo" | "redo") => {
+    setHistory(current => {
+      const next = direction === "redo" ? redo(current) : undo(current);
+      if(next === current) return current;
+      return {...next,present:{...next.present,
+        projects:archiveStatesAfterHistory(current.present.projects,next.present.projects),
+        tracks:archiveStatesAfterHistory(current.present.tracks,next.present.tracks),
+        tasks:archiveStatesAfterHistory(current.present.tasks,next.present.tasks),
+      }};
+    });
+    setSelectedTask(null); setSelectedEdge(null); setHoveredTask(null);  setNotice("");
+  }, []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -1372,16 +1620,7 @@ function TimelineWorkspace() {
       if(target?.closest(".inbox-panel")&&(key==="delete"||key==="backspace"))return;
       if ((event.ctrlKey || event.metaKey) && !event.altKey && (key === "z" || key === "y")) {
         event.preventDefault();
-        setHistory(current => {
-          const next = key === "y" || event.shiftKey ? redo(current) : undo(current);
-          if(next === current) return current;
-          return {...next,present:{...next.present,
-            projects:archiveStatesAfterHistory(current.present.projects,next.present.projects),
-            tracks:archiveStatesAfterHistory(current.present.tracks,next.present.tracks),
-            tasks:archiveStatesAfterHistory(current.present.tasks,next.present.tasks),
-          }};
-        });
-        setSelectedTask(null); setSelectedEdge(null); setHoveredTask(null);  setNotice("");
+        stepHistory(key === "y" || event.shiftKey ? "redo" : "undo");
       } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.repeat && (key === "c" || key === "x") && selectedTask) {
         event.preventDefault();copySelectedTask(key==="x"?"cut":"copy");
       } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.repeat && key === "v") {
@@ -1389,14 +1628,14 @@ function TimelineWorkspace() {
       } else if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (key === "delete" || key === "backspace") && (selectedTask || selectedEdge)) {
         event.preventDefault();
         if (!event.repeat) {
-          if (selectedEdge) { changeSchedule(current=>({...current,edges:current.edges.filter(edge=>edge.id!==selectedEdge)})); setSelectedEdge(null); setNotice("连线已删除，Ctrl+Z 可恢复。"); }
+          if (selectedEdge) { changeSchedule(current=>({...current,edges:current.edges.filter(edge=>edge.id!==selectedEdge)})); setSelectedEdge(null); notifyUndoable("连线已删除。"); }
           else if (selectedTask && !requestOccurrenceDelete(selectedTask)) deleteTask(selectedTask);
         }
       } else if (key === "escape") { setSelectedTask(null); setSelectedEdge(null); setPasteAnchor(null);  }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedTask, selectedEdge, changeSchedule, deleteTask, requestOccurrenceDelete, pendingOccurrenceDelete, copySelectedTask, pasteTaskClipboard, editing, newProjectOpen, settingsOpen, ready, drag, resize, rowDrag]);
+  }, [selectedTask, selectedEdge, changeSchedule, deleteTask, requestOccurrenceDelete, stepHistory, notifyUndoable, pendingOccurrenceDelete, copySelectedTask, pasteTaskClipboard, editing, newProjectOpen, settingsOpen, ready, drag, resize, rowDrag]);
   const openTask = (task: Task, anchorElement: HTMLElement, slot?: string) => {
     if (suppressEdit.current === task.id) { suppressEdit.current = null; return; }
     setOccurrenceEdit(slot ? {seriesId:task.id, slot, scope:"single"} : null);
@@ -1405,6 +1644,30 @@ function TimelineWorkspace() {
     setEditing({ ...task, outputs:taskOutputs(task).map(output=>({...output})) });
     setNewTaskOutput("");
     setEditingEdges(edges.filter(edge => edge.source.taskId === task.id || edge.target.taskId === task.id)); setEditError("");
+  };
+  const openAgendaEntry=(entry:AgendaEntry,element:HTMLElement)=>openTask(entry.task,element,entry.slot);
+  const setAgendaEntryDone=(entry:AgendaEntry,done:boolean)=>{
+    changeSchedule(current=>({...current,tasks:current.tasks.flatMap(task=>{
+      if(task.id!==entry.seriesId)return [task];
+      return entry.slot&&task.recurrence ? changeOccurrence(task,entry.slot,"single",{...entry.task,done},"") : [{...task,done}];
+    })}));
+    notifyUndoable(t(done?"已完成「{0}」":"已改为未完成「{0}」",t(entry.task.title)));
+  };
+  const deleteAgendaEntry=(entry:AgendaEntry)=>{
+    if(entry.slot)setPendingOccurrenceDelete({seriesId:entry.seriesId,slot:entry.slot,title:entry.task.title});
+    else deleteTask(entry.seriesId);
+  };
+  const moveAgendaEntry=(entry:AgendaEntry,date:string)=>{
+    const nextTasks=moveEntry(tasks,entry,date);
+    if(nextTasks===tasks)return;
+    if(!canPlaceItem(nextTasks,entry.seriesId,allowTaskOverlap)){setNotice("该事项与同轨道中的其他事项时间重叠。");return;}
+    changeSchedule(current=>({...current,tasks:nextTasks}));
+    notifyUndoable(t("已改到 {0}。",format(new Date(date+"T00:00:00"),language==="en"?"MMM d":"M月d日",{locale:language==="zh"?zhCN:enUS})));
+  };
+  const confirmScheduleTodo=(projectId:string,date:string)=>{
+    const id=scheduleTodo?.id;setScheduleTodo(null);if(!id)return;
+    changeSchedule(current=>{const next=scheduleInboxAsTask(current.tasks,current.inbox,id,projectId,date,defaultTaskType);return next?{...current,...next}:current;});
+    setNotice("已排进日程。");
   };
   const openEdgeEditor=(edge:Dependency)=>{
     const source=tasks.find(task=>task.id===edge.source.taskId);
@@ -1457,7 +1720,7 @@ function TimelineWorkspace() {
     const month=start.slice(0,7);
     setCreationMonth(zoom==="month"&&!exact?month:null);setEndingMonth("");
     const range=zoom==="month"&&!exact?monthRange(month):{start,end:iso(addDays(new Date(start+"T00:00:00"),defaultDays-1))};
-    setEditing({ ...emptyTask(projectId), ...range, type:taskTypeForTrack(tasks,tracks,targetRowId,defaultTaskType), status:statusForRange(range.start,range.end), rowId:targetRowId, id: createLocalId(), order: { [projectId]:targetRowId?(tasks.find(task=>rowId(task)===targetRowId)?.order[projectId]??tasks.length):tasks.length } }); setNewTaskOutput(""); setEditError("");
+    setEditing({ ...emptyTask(projectId), ...range, type:taskTypeForTrack(tasks,tracks,targetRowId,defaultTaskType), done:false, rowId:targetRowId, id: createLocalId(), order: { [projectId]:targetRowId?(tasks.find(task=>rowId(task)===targetRowId)?.order[projectId]??tasks.length):tasks.length } }); setNewTaskOutput(""); setEditError("");
     setEditingEdges([]);
   };
   const createAtPoint=(event:React.MouseEvent<HTMLDivElement>)=>{
@@ -1494,11 +1757,54 @@ function TimelineWorkspace() {
     });
     setSelectedTask(null);setSelectedEdge(null);setHoveredTask(null);setPasteAnchor(null);
   }
-  const toggleProject = (projectId: string) => setCollapsedProjects(current => {
-    const next = new Set(current);
-    if (next.has(projectId)) next.delete(projectId); else next.add(projectId);
-    return next;
-  });
+  const toggleProject = (projectId: string) => {
+    const willCollapse = !collapsedProjects.has(projectId);
+    const reducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const bounds = projectBounds.get(projectId);
+    if (!reducedMotion && bounds) {
+      const existingTimer = projectTransitionTimers.current.get(projectId);
+      if (existingTimer) clearTimeout(existingTimer);
+      const exitingRows = visibleRows
+        .map((row, index) => ({ row, relTop: rowTops[index] - bounds.top, height: rowHeight(row) }))
+        .filter(item => item.row.project.id === projectId);
+      const group = projectGroups.find(item => item.project.id === projectId);
+      const nextRows = group ? buildProjectRows(group, willCollapse, collapsedTracks) : [];
+      const nextHeight = nextRows.reduce(
+        (sum, row) => sum + (row.kind === "add" ? layoutTokens.addRowHeight : row.kind === "summary" || (row.kind === "empty" && willCollapse) ? COLLAPSED_PROJECT_HEIGHT : timelineRowHeight),
+        0,
+      );
+      if (bounds.height !== nextHeight) {
+        const token = ++projectTransitionToken.current;
+        setProjectTransitions(current => {
+          const next = new Map(current);
+          next.set(projectId, {
+            token,
+            mode: willCollapse ? "collapsing" : "expanding",
+            fromHeight: bounds.height,
+            toHeight: nextHeight,
+            exitingRows,
+          });
+          return next;
+        });
+        const timer = setTimeout(() => {
+          projectTransitionTimers.current.delete(projectId);
+          setProjectTransitions(current => {
+            if (current.get(projectId)?.token !== token) return current;
+            const next = new Map(current);
+            next.delete(projectId);
+            return next;
+          });
+        }, ROW_MOTION_MS);
+        projectTransitionTimers.current.set(projectId, timer);
+      }
+    }
+    setCollapsedProjects(current => {
+      const next = new Set(current);
+      if (next.has(projectId)) next.delete(projectId); else next.add(projectId);
+      return next;
+    });
+    setSelectedTask(null);setSelectedEdge(null);setHoveredTask(null);setPasteAnchor(null);
+  };
   const switchTimeline=async(documentId:string)=>{
     if(documentId===activeTimelineId)return;
     try{
@@ -1510,7 +1816,7 @@ function TimelineWorkspace() {
       rememberActiveTimelineId(localStorage,documentId);scheduleStorageRef.current=createBrowserScheduleStorage<unknown>(localStorage,timelineDocumentKey(documentId));scheduleDocumentRef.current=document;
       const selected=loadTimelineIndex(localStorage).find(item=>item.documentId===documentId);const updated=selected?upsertTimeline(localStorage,{...selected,title:document.title||selected.title,updatedAt:document.updatedAt,cloudOnly:false,cloudBacked:selected.cloudBacked||cloudRevision!==null}):loadTimelineIndex(localStorage);
       setActiveTimelineId(documentId);setTimelines(updated);applyPersistedState(document.data);
-      if(cloudRevision!==null)new BrowserSyncCheckpointStore(localStorage,"sites").save(checkpointFrom({documentId,serverRevision:cloudRevision,updatedAt:document.updatedAt,document}));
+      if(cloudRevision!==null&&syncAccount)new BrowserSyncCheckpointStore(localStorage,`sites:${syncAccount.email.toLowerCase()}`).save(checkpointFrom({documentId,serverRevision:cloudRevision,updatedAt:document.updatedAt,document}));
       setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);setEditing(null);setNotice(`已打开“${document.title||"我的 TimeLine"}”。`);
     }catch{setNotice("这个 TimeLine 暂时无法打开。");}
   };
@@ -1544,7 +1850,7 @@ function TimelineWorkspace() {
     if(!syncAccount){window.location.assign("/sync");return;}
     try{
       await saveQueueRef.current.catch(()=>undefined);const document=scheduleDocumentRef.current;if(!document)return;
-      setSyncStatus("syncing");const snapshot=await new SitesScheduleStore().save(document,null);new BrowserSyncCheckpointStore(localStorage,"sites").save(checkpointFrom(snapshot));
+      setSyncStatus("syncing");const snapshot=await new SitesScheduleStore().save(document,null);new BrowserSyncCheckpointStore(localStorage,`sites:${syncAccount.email.toLowerCase()}`).save(checkpointFrom(snapshot));
       const updated=upsertTimeline(localStorage,{documentId:document.documentId,title:document.title||"示例 TimeLine",updatedAt:snapshot.updatedAt,temporary:false,cloudBacked:true});setTimelines(updated);localStorage.setItem(SYNC_PROVIDER_KEY,"sites");setWebDavEnabled(false);setSyncProvider("sites");setLastSyncedAt(snapshot.updatedAt);setSyncStatus("synced");setNotice("这个 TimeLine 已保存到你的账号。");
     }catch(error){setSyncStatus("error");setNotice(error instanceof SyncRequestError&&error.code==="revision_conflict"?"这个 TimeLine 已存在，请刷新后重试。":"暂时无法保存到账号，本地内容仍然保留。");}
   };
@@ -1593,7 +1899,7 @@ function TimelineWorkspace() {
     id: `summary-${row.project.id}-${row.trackTask?rowId(row.trackTask):"project"}`, title: row.trackTask?trackFor(row.trackTask).title:row.project.name, projectIds: [row.project.id], order: {}, type: fallbackType,
     start: row.tasks.reduce((earliest, task) => task.start < earliest ? task.start : earliest, row.tasks[0].start),
     end: row.tasks.reduce((latest, task) => task.end > latest ? task.end : latest, row.tasks[0].end),
-    status: row.tasks.some(task => task.status === "进行中") ? "进行中" : "未开始",
+    done: false,
   });
   const connectionCache=useRef(new Map<string,RenderedConnection>());
   const connections = useMemo(() => {
@@ -1648,7 +1954,7 @@ function TimelineWorkspace() {
   const depths = useMemo(() => relatedDepths(focusTask, edges), [focusTask, edges]);
   const highlight = (id: string) => {
     const task=tasks.find(task=>task.id===id);
-    return { opacity:(task?.status==="已完成"&&completedMode==="fade"?appearance.completedOpacity/100:1)*(categoryFilter&&task?.type!==categoryFilter? .2:1) };
+    return { opacity:(task?.done&&completedMode==="fade"?appearance.completedOpacity/100:1)*(categoryFilter&&task?.type!==categoryFilter? .2:1) };
   };
   const startRowDrag=(event:React.PointerEvent,task:Task,projectId:string)=>{
     if(event.button!==0)return;event.preventDefault();event.stopPropagation();
@@ -1689,7 +1995,8 @@ function TimelineWorkspace() {
       if(!gesture||gesture.pointerId!==event.pointerId)return;
       if(!gesture.active&&Math.abs(event.clientY-gesture.startY)<5)return;
       gesture.active=true;event.preventDefault();
-      const cards=Array.from(document.querySelectorAll<HTMLElement>("[data-project-card]"));
+      const movingTier=projectPinTier(gesture.projectId,todayProjectIds,overdueProjectIds);
+      const cards=Array.from(document.querySelectorAll<HTMLElement>("[data-project-card]")).filter(card=>!pinTodayProjects||(card.dataset.pinTier??"other")===movingTier);
       const target=cards.find(card=>{const rect=card.getBoundingClientRect();return event.clientY>=rect.top&&event.clientY<=rect.bottom;})
         ??cards.reduce<HTMLElement|null>((nearest,card)=>!nearest||Math.abs(card.getBoundingClientRect().top+card.offsetHeight/2-event.clientY)<Math.abs(nearest.getBoundingClientRect().top+nearest.offsetHeight/2-event.clientY)?card:nearest,null);
       const targetId=target?.dataset.projectCard;
@@ -1699,13 +2006,8 @@ function TimelineWorkspace() {
       if(targetKey===gesture.target)return;
       gesture.target=targetKey;
       const current=projectPreviewRef.current??projects;
-      const moving=current.find(project=>project.id===gesture.projectId);
-      if(!moving)return;
-      const remaining=current.filter(project=>project.id!==gesture.projectId);
-      const targetIndex=remaining.findIndex(project=>project.id===targetId);
-      if(targetIndex<0)return;
-      const insertionIndex=targetIndex+(after?1:0);
-      const next=[...remaining.slice(0,insertionIndex),moving,...remaining.slice(insertionIndex)];
+      const next=reorderProjects(current,gesture.projectId,targetId,after,todayProjectIds,overdueProjectIds,pinTodayProjects);
+      if(!next)return;
       projectPreviewRef.current=next;setProjectPreview(next);
     };
     const finish=()=>{
@@ -1721,7 +2023,7 @@ function TimelineWorkspace() {
     const key=(event:KeyboardEvent)=>{if(event.key==="Escape")cancel();};
     window.addEventListener("pointermove",move,{passive:false});window.addEventListener("pointerup",finish);window.addEventListener("pointercancel",cancel);window.addEventListener("blur",cancel);window.addEventListener("keydown",key);
     return()=>{window.removeEventListener("pointermove",move);window.removeEventListener("pointerup",finish);window.removeEventListener("pointercancel",cancel);window.removeEventListener("blur",cancel);window.removeEventListener("keydown",key);};
-  },[projects,changeSchedule]);
+  },[projects,changeSchedule,todayProjectIds,overdueProjectIds,pinTodayProjects]);
   const linkPortAt = (element:HTMLElement, task:Task, side:Port["side"]) => {
     const rect=element.getBoundingClientRect(), canvas=timeline.current!.getBoundingClientRect();
     const day=Number(element.dataset.linkDay);
@@ -1851,7 +2153,13 @@ function TimelineWorkspace() {
     </div>;
   };
 
+  const openBarMenu = (event: React.MouseEvent<HTMLButtonElement>, id: string) => {
+    event.preventDefault();event.stopPropagation();
+    setSelectedTask(id);setSelectedEdge(null);setHoveredTask(null);
+    setBarMenu({element:event.currentTarget, x:event.clientX, y:event.clientY});
+  };
   const taskBarInteractions = (task: Task, slot?: string) => ({
+    onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => openBarMenu(event, occurrenceKey(task.id,slot)),
     onClick: (event: React.MouseEvent<HTMLButtonElement>) =>
       selectTask(event, slot ? occurrenceKey(task.id, slot) : task.id),
     onDoubleClick: (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -1859,24 +2167,24 @@ function TimelineWorkspace() {
       openTask(task, event.currentTarget, slot);
     },
   });
-  const renderOccurrence = (series:Task, {scheduled,task}:Occurrence) => {
+  const renderOccurrence = (series:Task, {slot:scheduled,task}:OccurrenceEntry) => {
     const key = occurrenceKey(series.id,scheduled);
-    if (completedMode==="hide" && task.status==="已完成" && locatedTask!==key) return null;
+    if (completedMode==="hide" && task.done && locatedTask!==key) return null;
     const pixelsPerDay = cellWidth / stepDays;
     const left = dayDifference(agendaDates[0],task.start) * pixelsPerDay;
     const width = taskBarWidth(dayDifference(task.start,task.end)+1,pixelsPerDay);
     const compact = width <= 80;
     const expanding = hoveredTask===key && editing?.id!==series.id && !drag && !resize && !linkPreview;
     const label = t(task.title);
-    return <button type="button" key={key} aria-pressed={selectedTask===key} data-task-motion={key} data-occurrence={scheduled}
+    return <button type="button" key={key} aria-pressed={selectedTask===key} data-task-motion={key} data-occurrence={scheduled} data-overdue={taskPhase(task,todayKey)==="已逾期"||undefined}
       data-located={locatedTask===key||undefined} aria-label={t("{0}，{1}，{2}",label,t(frequencyLabels[series.recurrence!.frequency]),task.start)}
       title={label+" · "+task.start+" · "+t(frequencyLabels[series.recurrence!.frequency])}
       onMouseEnter={()=>setHoveredTask(key)} onMouseLeave={()=>setHoveredTask(null)}
       className={`task-body absolute flex cursor-pointer select-none items-center text-left ${compact?"px-[3px]":"px-2"}`}
       style={{left,width,top:barTop,height:appearance.barHeight,zIndex:expanding?40:20,"--task-color":colors[task.type]||fallbackColor,
-        opacity:task.status==="已完成"&&completedMode==="fade"?appearance.completedOpacity/100:1} as React.CSSProperties}
+        opacity:task.done&&completedMode==="fade"?appearance.completedOpacity/100:1} as React.CSSProperties}
       {...taskBarInteractions(task, scheduled)}>
-        <ExpandingTaskLabel compact={compact} title={compact?label:`↻ ${label}`} expandedTitle={`↻ ${label}`} width={width} height={appearance.barHeight} active={expanding} completed={task.status==="已完成"}/>
+        <ExpandingTaskLabel compact={compact} title={compact?label:`↻ ${label}`} expandedTitle={`↻ ${label}`} width={width} height={appearance.barHeight} active={expanding} completed={task.done}/>
         {compact && <span aria-hidden="true" className="task-repeat-corner" style={{opacity:expanding?0:undefined}}>↻</span>}
       </button>;
   };
@@ -1885,7 +2193,12 @@ function TimelineWorkspace() {
     const activeDrag=drag?.id===task.id?drag:null;
     const color=colors[task.type]||fallbackColor;
     const taskStyle={"--task-color":color,left:g.left,top:barTop,width:g.width,height:appearance.barHeight,...highlight(task.id)} as React.CSSProperties;
-    if(g.placeholder&&!activeDrag)return <button data-task-motion={task.id} data-located={locatedTask===task.id||undefined} className="task-body task-placeholder absolute overflow-hidden" aria-label={t(g.placeholder==="future"?"{0}，晚于当前视图":"{0}，早于当前视图", t(task.title))} title={t(task.title)+" · "+task.start+"—"+task.end} aria-pressed={selectedTask===task.id} style={{...taskStyle,zIndex:task.milestone?45:20}} onClick={event=>selectTask(event,task.id)} onDoubleClick={event=>{event.stopPropagation();focusDate(new Date(task.start+"T00:00:00"));setSelectedTask(task.id);}} onMouseEnter={()=>setHoveredTask(task.id)} onMouseLeave={()=>setHoveredTask(null)}>{g.placeholder==="future"?"›":"‹"}</button>;
+    if(g.placeholder&&!activeDrag&&!g.lead)return null;
+    if(g.placeholder&&!activeDrag&&g.overflow){
+      const names=g.merged.map(item=>t(item.title)).join("、");
+      return <button data-task-motion={task.id} className="task-body task-placeholder absolute overflow-hidden" data-overflow="true" aria-label={t(g.placeholder==="future"?"另有 {0} 项晚于当前视图：{1}":"另有 {0} 项早于当前视图：{1}",g.overflow,names)} title={names} aria-pressed={g.merged.some(item=>item.id===selectedTask)} style={{...taskStyle,"--task-color":"var(--muted-foreground)",zIndex:20} as React.CSSProperties} onClick={event=>{event.stopPropagation();focusDate(new Date(task.start+"T00:00:00"));}}>+{g.overflow}</button>;
+    }
+    if(g.placeholder&&!activeDrag)return <button data-task-motion={task.id} data-located={locatedTask===task.id||undefined} onContextMenu={event=>openBarMenu(event,task.id)} className="task-body task-placeholder absolute overflow-hidden" aria-label={t(g.placeholder==="future"?"{0}，晚于当前视图":"{0}，早于当前视图", t(task.title))} title={t(task.title)+" · "+task.start+"—"+task.end} aria-pressed={selectedTask===task.id} style={{...taskStyle,zIndex:task.milestone?45:20}} onClick={event=>selectTask(event,task.id)} onDoubleClick={event=>{event.stopPropagation();focusDate(new Date(task.start+"T00:00:00"));setSelectedTask(task.id);}} onMouseEnter={()=>setHoveredTask(task.id)} onMouseLeave={()=>setHoveredTask(null)}>{g.placeholder==="future"?"›":"‹"}</button>;
     const milestoneSize=appearance.barHeight/Math.SQRT2;
     const pixelsPerDay=cellWidth/stepDays;
     const nodeWidth=Math.min(pixelsPerDay,Math.max(handleWidth,8));
@@ -1897,16 +2210,16 @@ function TimelineWorkspace() {
     const baseTop=task.milestone?(timelineRowHeight-milestoneSize)/2:barTop;
     const baseBottom=task.milestone?baseTop+milestoneSize:barBottom;
     return <TooltipProvider><Tooltip open={taskHoverHints&&!editing&&hoveredTask===task.id&&!drag&&!resize&&!linkPreview}><TooltipTrigger asChild>
-      <button data-task-motion={task.id} data-located={locatedTask===task.id||undefined} aria-label={t(task.title)} aria-pressed={selectedTask===task.id}
+      <button data-task-motion={task.id} data-located={locatedTask===task.id||undefined} data-overdue={taskPhase(task,todayKey)==="已逾期"||undefined} aria-label={t(task.title)} aria-pressed={selectedTask===task.id}
         onPointerDown={event=>startTaskDrag(event,task)} onPointerMove={event=>moveDrag(event,task)} onPointerUp={event=>finishDrag(event,task)}
         onPointerCancel={cancelTaskDrag} onMouseEnter={()=>setHoveredTask(task.id)} onMouseLeave={()=>setHoveredTask(null)}
         {...taskBarInteractions(task)}
         className={`task-body absolute flex touch-none select-none items-center text-left ${task.milestone?"milestone justify-center rotate-45":g.width<=80?"px-[3px]":"px-2"} ${activeDrag?"cursor-grabbing":"cursor-grab"}`}
         style={{...taskStyle,scale:task.milestone&&expanding?1.3:1,...(task.milestone?{width:milestoneSize,height:milestoneSize,left:g.left+(g.width-milestoneSize)/2,top:(timelineRowHeight-milestoneSize)/2}:{}),translate:activeDrag?`0 ${dragOffset(task.id)}px`:undefined,zIndex:task.milestone?45:hoveredTask===task.id&&!linkPreview?40:20}}>
         {task.milestone ? <Diamond size={layoutTokens.arrowSize*2} className="-rotate-45"/> : <>
-          <ExpandingTaskLabel compact={g.width<=80} title={t(task.title)} width={g.width} height={appearance.barHeight} active={expanding} completed={task.status==="已完成"} onScaleChange={scale=>registerTaskExpansion(task.id,scale)}/>
+          <ExpandingTaskLabel compact={g.width<=80} title={t(task.title)} width={g.width} height={appearance.barHeight} active={expanding} completed={task.done} onScaleChange={scale=>registerTaskExpansion(task.id,scale)}/>
           {(["start","end"] as const).map(edge=><span key={edge} role="separator" aria-label={t("调整{0}的{1}日期", t(task.title), edge==="start" ? t("开始") : t("结束"))}
-            onClick={event=>event.stopPropagation()} onPointerDown={event=>{event.stopPropagation();if(resizeFrame.current!==null){cancelAnimationFrame(resizeFrame.current);resizeFrame.current=null;}pendingResizePointer.current=null;event.currentTarget.setPointerCapture(event.pointerId);setResize({id:task.id,edge,startX:event.clientX,previewDays:0,moved:false});}}
+            onClick={event=>event.stopPropagation()} onPointerDown={event=>{if(event.button!==0)return;event.stopPropagation();if(resizeFrame.current!==null){cancelAnimationFrame(resizeFrame.current);resizeFrame.current=null;}pendingResizePointer.current=null;event.currentTarget.setPointerCapture(event.pointerId);setResize({id:task.id,edge,startX:event.clientX,previewDays:0,moved:false});}}
             onPointerMove={event=>moveResize(event,task)} onPointerUp={event=>finishResize(event,task)} onPointerCancel={cancelTaskResize}
             className="task-resize-edge absolute inset-y-0 z-10 cursor-ew-resize touch-none" style={{[edge==="start"?"left":"right"]:-expansionX-5,width:10}}/>)}
         </>}
@@ -1961,45 +2274,32 @@ function TimelineWorkspace() {
       setArchiveUndo(null);
     }
   }
-  const todoItems=useMemo(()=>[...inbox,...projectTasksToTodo(agendaTasks)],[inbox,agendaTasks]);
+  const todoItems=useMemo(()=>[...inbox,...projectTasksToTodo(todoWindow.map(entry=>({...entry.task,id:entry.key})))],[inbox,todoWindow]);
+  const entryForTodo=(item:InboxItem):AgendaEntry|undefined=>{
+    if(!item.taskId)return;
+    return occurrenceLookup.get(item.taskId) ?? todoWindow.find(entry=>entry.key===item.taskId);
+  };
   const scheduleInbox=(date:string)=>{
     const id=inboxDragging;
     setInboxDrop(null);setInboxDragging(null);clearInsertion();
     if(!id)return;
     const item=todoItems.find(entry=>entry.id===id);if(!item)return;
-    const entry=item.taskId && occurrenceLookup.get(item.taskId);
+    const entry=entryForTodo(item);
+    if((entry?.task.start??item.date)===date)return;
     if(entry){
-      const moved=shiftTask(entry.occurrence.task,dayDifference(entry.occurrence.task.start,date));
-      const nextTasks=tasks.flatMap(task=>task.id===entry.seriesId ? changeOccurrence(task,entry.occurrence.scheduled,"single",moved,"") : [task]);
+      const nextTasks=moveEntry(tasks,entry,date);
       if(!canPlaceItem(nextTasks,entry.seriesId,allowTaskOverlap)){setNotice("该位置与其他事项重叠，已回到原位。");return;}
       changeSchedule(current=>({...current,tasks:nextTasks}));
-    }else if(item.taskId){
-      const nextTasks=tasks.map(task=>task.id!==item.taskId?task:shiftTask(task,differenceInCalendarDays(new Date(date+"T00:00:00"),new Date(task.start+"T00:00:00"))));
-      if(!canPlaceItem(nextTasks,item.taskId,allowTaskOverlap)){setNotice("该位置与其他事项重叠，已回到原位。");return;}
-      changeSchedule(current=>({...current,tasks:nextTasks}));
     }else changeSchedule(current=>({...current,inbox:current.inbox.map(entry=>entry.id===id?{...entry,date}:entry)}));
-    setNotice("已加入当日待办。Ctrl+Z 可撤销。");
+    notifyUndoable("已加入当日待办。");
   };
-  const placeTodoInTimeline=(id:string,date:string,target:{project:Project;task:Task}|null,slot:Insertion|null)=>{
+  const placeTodoInTimeline=(id:string,date:string,destination:RowDestination)=>{
     const item=todoItems.find(entry=>entry.id===id);if(!item)return;
-    const projectId=slot?.projectId??target?.project.id;if(!projectId)return;
-    const entry=item.taskId && occurrenceLookup.get(item.taskId);
-    const taskId=entry ? createLocalId() : item.taskId??item.id;
-    let nextTasks=tasks;
-    let nextInbox=inbox;
-    if(entry){
-      nextTasks=nextTasks.flatMap(task=>task.id===entry.seriesId ? changeOccurrence(task,entry.occurrence.scheduled,"single",null,"") : [task]);
-      nextTasks.push({...entry.occurrence.task,id:taskId,recurrence:undefined,start:date,end:date});
-    }else if(item.taskId){
-      nextTasks=nextTasks.map(task=>task.id===item.taskId?{...task,start:date,end:date,status:statusForRange(date,date),urgency:item.urgency,todoKind:item.kind}:task);
-    }else{
-      const task:Task={id:taskId,title:item.text,projectIds:[projectId],order:{[projectId]:tasks.length},type:defaultTaskType,start:date,end:date,status:statusForRange(date,date),urgency:item.urgency,todoKind:item.kind};
-      nextTasks=[...nextTasks,task];nextInbox=nextInbox.filter(entry=>entry.id!==item.id);
-    }
-    nextTasks=slot?.phase==="ready"?insertItemRow(nextTasks,taskId,projectId,slot.before,createLocalId()):moveItem(nextTasks,taskId,projectId,target?.task);
-    if(!canPlaceItem(nextTasks,taskId,allowTaskOverlap)){setNotice("该位置与其他事项重叠，已回到原位。");return;}
-    changeSchedule(current=>({...current,tasks:nextTasks,inbox:nextInbox}));
-    setNotice(slot?.phase==="ready"?"已在新行建立一日事项。Ctrl+Z 可撤销。":"已在该行建立一日事项。Ctrl+Z 可撤销。");
+    const result=placeTodoOnRow(tasks,item,entryForTodo(item),date,destination,defaultTaskType,allowTaskOverlap,createLocalId());
+    if(!result){setNotice("该位置与其他事项重叠，已回到原位。");return;}
+    if(result.tasks===tasks)return;
+    changeSchedule(current=>({...current,tasks:result.tasks,inbox:item.taskId?current.inbox:current.inbox.filter(entry=>entry.id!==id)}));
+    notifyUndoable(result.detached?"已从重复系列拆为独立事项并移动到新行。":item.taskId?"已移动事项。":"已在该行建立一日事项。");
   };
   const dropInbox=(event:React.DragEvent)=>{
     const target=inboxTarget(event);
@@ -2007,26 +2307,14 @@ function TimelineWorkspace() {
     event.preventDefault();event.stopPropagation();
     const id=inboxDragging,date=iso(addDays(anchor,target.day)),slot=insertionRef.current;
     setInboxDrop(null);setInboxDragging(null);
-    const member=trackTaskForRow(target.row);
-    if(id&&(slot?.phase==="ready"||member))placeTodoInTimeline(id,date,target.row&&member?{project:target.row.project,task:member}:null,slot);
-    else if(id)scheduleInbox(date);
+    if(id && slot?.phase==="ready")placeTodoInTimeline(id,date,{projectId:slot.projectId,newRow:{id:createLocalId(),before:slot.before}});
+    else if(id && target.row)placeTodoInTimeline(id,date,{projectId:target.row.project.id,target:trackTaskForRow(target.row)});
     clearInsertion();
   };
   const updateTodoItems=(items:InboxItem[])=>changeSchedule(current=>{
     const editableIds=new Set(visibleProjectTasks(current.tasks,current.projects,current.tracks).filter(task=>!task.recurrence).map(task=>task.id));
-    const today=iso(new Date());
-    const next=reconcileTodoList(current.tasks,current.edges,items,today,editableIds);
-    const updates=new Map<string,Task>();
-    for(const item of items){
-      const entry=item.taskId && occurrenceLookup.get(item.taskId);
-      if(!entry)continue;
-      const task=entry.occurrence.task;
-      const status=item.done===(task.status==="已完成") ? task.status : item.done ? "已完成" : task.start>today ? "未开始" : "进行中";
-      if(task.title===item.text && task.status===status && (task.urgency??"none")===item.urgency && (task.todoKind??"checklist")===item.kind)continue;
-      const series=updates.get(entry.seriesId)??current.tasks.find(source=>source.id===entry.seriesId);
-      if(series)updates.set(series.id,changeOccurrence(series,entry.occurrence.scheduled,"single",{...task,title:item.text,status,urgency:item.urgency,todoKind:item.kind},"")[0]);
-    }
-    return {...current,...next,tasks:next.tasks.map(task=>updates.get(task.id)??task)};
+    const next=reconcileTodoList(current.tasks,current.edges,items,editableIds);
+    return {...current,...next,tasks:reconcileOccurrenceTodos(next.tasks,items,occurrenceLookup)};
   });
   const deleteTodoItem=(item:InboxItem)=>{
     if(item.taskId){
@@ -2113,14 +2401,14 @@ function TimelineWorkspace() {
   };
   const resetSettings=(category= settingsCategory)=>{
     if(category==="general"){const d=personalDefaults.general;setEditorMode(restoreEditorMode(d?.editorMode));setHoverSpeed(d?.hoverSpeed??"medium");setTaskHoverHints(d?.taskHoverHints??true);setInsertionDelay(nearestPreset(d?.insertionDelay??300,[150,300,600]));}
-    if(category==="timeline"){const d=personalDefaults.timeline;setTodayMarkerStyle(restoreTodayMarkerStyle(d?.todayMarkerStyle));setWeekStart(d?.weekStart??1);setDayWidth(nearestPreset(d?.dayWidth??54,[36,54,68,80]));setTimelineRowHeight(nearestPreset(d?.timelineRowHeight??64,[48,64,76,88]));setAppearance(current=>({...current,weekends:d?.weekends??true,weekBoundaries:d?.weekBoundaries??true}));}
+    if(category==="timeline"){const d=personalDefaults.timeline;setTodayMarkerStyle(restoreTodayMarkerStyle(d?.todayMarkerStyle));setPinTodayProjects(d?.pinTodayProjects??true);setWeekStart(d?.weekStart??1);setDayWidth(nearestPreset(d?.dayWidth??54,[36,54,68,80]));setTimelineRowHeight(nearestPreset(d?.timelineRowHeight??64,[48,64,76,88]));setAppearance(current=>({...current,weekends:d?.weekends??true,weekBoundaries:d?.weekBoundaries??true}));}
     if(category==="tasks"){const d=personalDefaults.tasks;setDefaultDays(d?.defaultDays??4);setDefaultTaskType(d?.defaultTaskType&&colors[d.defaultTaskType]?d.defaultTaskType:fallbackType);setAllowTaskOverlap(d?.allowTaskOverlap??false);setCompletedMode(d?.completedMode??"fade");setAppearance(current=>({...current,barHeight:snapAppearanceValue("barHeight",d?.barHeight??24),barRadius:snapAppearanceValue("barRadius",d?.barRadius??4),barFill:snapAppearanceValue("barFill",d?.barFill??16),completedOpacity:snapAppearanceValue("completedOpacity",d?.completedOpacity??55)}));}
     if(category==="links"){const d=personalDefaults.links;setHandleGap(nearestPreset(d?.handleGap??4,[2,4,8,12]));setHandleWidth(nearestPreset(d?.handleWidth??6,[4,6,8,10]));setAutoConnectionSides(d?.autoConnectionSides??true);setEdgeLevel(d?.edgeLevel??"regular");setArrowLevel(d?.arrowLevel??"regular");setArrowShape(restoreArrowShape(d?.arrowShape));setAppearance(current=>({...current,lineOpacity:snapAppearanceValue("lineOpacity",d?.lineOpacity??22)}));}
     if(category==="inbox"){const d=personalDefaults.inbox;setInboxKind(d?.inboxKind??"checklist");setInboxCompleted(d?.inboxCompleted??"show");}
     if(category==="appearance"){const d=personalDefaults.appearance;setTheme(d?.theme??"system");setInboxGlass(clampInboxGlass(d?.inboxGlass??personalDefaults.inbox?.inboxGlass,DEFAULT_INBOX_GLASS));setPrimaryColor(d?.primaryColor??"#4C7EF3");setCollapsedProjectColor(d?.collapsedProjectColor??categoryDefaults.整理);setAppearance(current=>({...current,collapsedOpacity:snapAppearanceValue("collapsedOpacity",d?.collapsedOpacity??60)}));setColors(current=>restoreWorkTypeColors(current,d?.colors?restoreCategories(d.colors):categoryDefaults));setTablePalettes(d?.tablePalettes?migrateTablePalettes(d.tablePalettes,2):defaultTablePalettes);}
   };
   const saveCategoryDefault=()=>{
-    const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted}:{theme,inboxGlass,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
+    const value=settingsCategory==="general"?{editorMode,hoverSpeed,taskHoverHints,insertionDelay}:settingsCategory==="timeline"?{todayMarkerStyle,pinTodayProjects,weekStart,dayWidth,timelineRowHeight,weekends:appearance.weekends,weekBoundaries:appearance.weekBoundaries}:settingsCategory==="tasks"?{defaultDays,defaultTaskType,allowTaskOverlap,completedMode,barHeight:appearance.barHeight,barRadius:appearance.barRadius,barFill:appearance.barFill,completedOpacity:appearance.completedOpacity}:settingsCategory==="links"?{handleGap,handleWidth,autoConnectionSides,lineOpacity:appearance.lineOpacity,edgeLevel,arrowLevel,arrowShape}:settingsCategory==="inbox"?{inboxKind,inboxCompleted}:{theme,inboxGlass,primaryColor,collapsedProjectColor,collapsedOpacity:appearance.collapsedOpacity,colors:{...colors},tablePalettes:structuredClone(tablePalettes)};
     setPersonalDefaults(current=>({...current,[settingsCategory]:value} as PersonalDefaults));setNotice("当前选项已设为个人默认。");
   };
   const applyColorPreset=(preset:ColorPreset)=>{setPrimaryColor(preset.primary);setColors(current=>{const palette=Object.values(preset.categories);return Object.fromEntries(Object.keys(current).map((name,index)=>[name,preset.categories[name]??palette[index%palette.length]??fallbackColor]));});setTablePalettes(current=>({...current,[preset.mode]:{...preset.table}}));if(theme!==preset.mode)setTheme(preset.mode);};
@@ -2138,7 +2426,10 @@ function TimelineWorkspace() {
   const chooseJsonImport=()=>importInputRef.current?.click();
   const readJsonImport=async(event:React.ChangeEvent<HTMLInputElement>)=>{
     const file=event.target.files?.[0];event.target.value="";if(!file)return;
-    try{setPendingImport({name:file.name,state:parseBackup(await file.text())});}
+    try{
+      const text=await file.text();
+      setPendingImport({name:file.name,state:parseBackup(text)});
+    }
     catch(error){setNotice(error instanceof Error&&error.message==="future_backup"?"备份版本高于当前应用，请先更新应用。":"无法读取这个备份文件。");}
   };
   const confirmJsonImport=()=>{
@@ -2148,9 +2439,26 @@ function TimelineWorkspace() {
   };
   const resetAllSettings=()=>{(["general","timeline","tasks","links","inbox","appearance"] as const).forEach(resetSettings);};
   const onInboxSizeChange=useCallback((size:{width:number;height:number})=>setInboxSize(size),[]);
-  const settingsPresentation=sidePresentation(wideScreen,settingsWidth);
-  const workspaceInset=wideScreen&&settingsOpen?`min(${settingsWidth+16}px, calc(100vw - 16px))`:
+  const effectiveSettingsWidth=clampSettingsPanelWidth(settingsWidth,windowWidth);
+  const settingsPresentation=sidePresentation(wideScreen,effectiveSettingsWidth);
+  const workspaceInset=wideScreen&&settingsOpen?`${effectiveSettingsWidth+16}px`:
     (taskPanelMode&&editing)||(panelMode&&newProjectOpen)?"376px":"0px";
+  const syncSettingsPanel=<>
+            <div className="setting-row"><div><strong>{t("同步方式")}</strong><p>{t("本地保存始终开启；启用云端后，修改会自动同步到自己的其他设备。")}</p></div><Tabs value={syncProvider} onValueChange={value=>value==="sites"?enableCloudSync():value==="webdav"?selectWebDav():disableCloudSync()}><TabsList><TabsTrigger value="local">{t("仅本地")}</TabsTrigger><TabsTrigger value="sites">{t("Squitle 云端")}</TabsTrigger><TabsTrigger value="webdav">WebDAV</TabsTrigger></TabsList></Tabs></div>
+            {syncProvider!=="local"&&<div className="setting-row"><div><strong>{t("默认数据源")}</strong><p>{t("首次连接时按此选项处理；两端同时修改时会保留双方版本并询问，避免覆盖新编辑。")}</p></div><Tabs value={syncDataPreference} onValueChange={rememberSyncDataPreference}><TabsList><TabsTrigger value="ask">{t("每次询问")}</TabsTrigger><TabsTrigger value="merge">{t("自动合并")}</TabsTrigger><TabsTrigger value="cloud">{t("优先云端")}</TabsTrigger><TabsTrigger value="device">{t("优先此设备")}</TabsTrigger></TabsList></Tabs></div>}
+            {syncProvider==="webdav"&&<fieldset className="settings-section"><legend>{t("WebDAV 连接")}</legend>
+              <div className="setting-row"><div><strong>{t("服务")}</strong></div><Tabs value={webDavService} onValueChange={value=>{const service=value as typeof webDavService;setWebDavService(service);if(service==="nutstore")setWebDavUrl(NUTSTORE_WEBDAV_URL);}}><TabsList><TabsTrigger value="nutstore">{t("坚果云")}</TabsTrigger><TabsTrigger value="custom">{t("其他 WebDAV")}</TabsTrigger></TabsList></Tabs></div>
+              <div className="setting-row"><div><strong>{t("文件地址")}</strong><p>{t(webDavService==="nutstore"?"坚果云地址已自动设置，数据保存为根目录下的 squitle.json。":"请输入指向 JSON 文件的完整 HTTPS 地址。")}</p></div><Input data-enter-action="local" className="max-w-sm" value={webDavService==="nutstore"?NUTSTORE_WEBDAV_URL:webDavUrl} disabled={webDavService==="nutstore"} inputMode="url" autoCapitalize="none" spellCheck={false} onChange={event=>setWebDavUrl(event.target.value)} placeholder="https://example.com/dav/squitle.json"/></div>
+              <div className="setting-row"><div><strong>{t("账号")}</strong><p>{t(webDavService==="nutstore"?"填写坚果云登录邮箱。":"填写 WebDAV 用户名。")}</p></div><Input data-enter-action="local" className="max-w-xs" value={webDavUsername} autoCapitalize="none" spellCheck={false} onChange={event=>setWebDavUsername(event.target.value)}/></div>
+              <div className="setting-row"><div><strong>{t("应用密码")}</strong><p>{t(webDavService==="nutstore"?"请使用坚果云第三方应用密码，不要填写账户登录密码。":"请使用专门为 Squitle 创建的应用密码。")}</p></div><Input data-enter-action="local" className="max-w-xs" type="password" value={webDavPassword} autoComplete="off" onChange={event=>setWebDavPassword(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void connectWebDav();}}}/></div>
+              <div className="setting-row"><p className="meta">{t("连接信息只保存在当前浏览器，不写入 Squitle 云数据库。同步请求由 Squitle 后端临时转发。")}</p><Button variant="outline" disabled={webDavTesting} onClick={()=>void connectWebDav()}>{webDavTesting?<RefreshCw className="size-4 animate-spin"/>:<Link2 className="size-4"/>}{t(webDavEnabled?"重新连接":"连接并启用")}</Button></div>
+            </fieldset>}
+            {syncProvider==="webdav"&&!webDavEnabled&&<p className="meta">{t("无需登录 Squitle 账号，填写连接信息后点击“连接并启用”即可同步；WebDAV 数据由你的 WebDAV 账号控制。")}</p>}
+            {syncProvider!=="webdav"&&(!syncAccountChecked?<p className="meta">{t("正在检查登录状态…")}</p>:!syncAccount?<div className="setting-row"><div><strong>{t("登录后开启")}</strong><p>{t("不启用同步时无需账号；开启后，每个账号只读取自己的数据。")}</p></div><Button asChild><a href="/sync">{t("邮箱验证码登录")}</a></Button></div>:<div className="setting-row"><div><strong>{t("同步账号")}</strong><p>{syncAccount.email}</p></div><Button variant="outline" asChild><a href="/sync/signout">{t("退出登录")}</a></Button></div>)}
+            {((syncProvider==="webdav"&&webDavEnabled)||(syncProvider==="sites"&&Boolean(syncAccount)))&&<div className="setting-row"><div><strong>{t("同步状态")}</strong><p>{lastSyncedAt?t("上次同步：{0}",new Date(lastSyncedAt).toLocaleString(language==="zh"?"zh-CN":"en-US")):t("尚未完成首次同步")}</p></div><Button variant="outline" disabled={syncStatus==="syncing"} onClick={()=>void performCloudSync()}><RefreshCw className={`size-4 ${syncStatus==="syncing"?"animate-spin":""}`}/>{t(syncStatus==="syncing"?"正在同步":"立即同步")}</Button></div>}
+            <div className="setting-row"><div><strong>{t("数据存储")}</strong><p>{t("导出或导入当前排期的 JSON 备份文件。")}</p></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={chooseJsonImport}><Upload className="size-4"/>{t("导入 JSON")}</Button><Button variant="outline" onClick={exportJson}><Download className="size-4"/>{t("导出当前")}</Button></div></div>
+            <fieldset className="settings-section"><legend>{t("TimeLine 管理")}</legend><div className="timeline-manager-list">{timelines.map(entry=><div key={entry.documentId} className="timeline-manager-row" data-active={entry.documentId===activeTimelineId||undefined}><Button type="button" size="sm" variant={entry.documentId===activeTimelineId?"secondary":"outline"} onClick={()=>void switchTimeline(entry.documentId)} disabled={entry.documentId===activeTimelineId}>{t(entry.documentId===activeTimelineId?"当前":"打开")}</Button><Input data-enter-action="local" maxLength={80} value={timelineDrafts[entry.documentId]??entry.title} onChange={event=>setTimelineDrafts(current=>({...current,[entry.documentId]:event.target.value}))} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void commitTimelineRename(entry);}}} aria-label={t("TimeLine 名称")}/><Button type="button" size="icon" variant="ghost" aria-label={t("保存名称")} onClick={()=>void commitTimelineRename(entry)}><Check className="size-4"/></Button><Button type="button" size="icon" variant="ghost" className="text-[var(--destructive)]" aria-label={t("删除 TimeLine：{0}",entry.title)} disabled={timelines.length<=1} onClick={()=>setPendingTimelineDelete(entry)}><Trash2 className="size-4"/></Button></div>)}</div><p className="meta">{t("选择要编辑的 TimeLine；名称会随云同步保存。至少保留一个 TimeLine。")}</p></fieldset>
+  </>;
   const settingsPages=([['general',t('交互')],['timeline',timelineTitle],['tasks',t('事项')],['links',t('连线')],['inbox',inboxTitle],['appearance',t('外观与颜色')],['sync',t('数据与同步')]] as const);
   const syncStatusLabel=syncProvider==="local"?t("数据保存在此浏览器"):t(syncStatus==="syncing"?"正在同步":syncStatus==="synced"?"云端已同步":syncStatus==="conflict"?"同步需要处理":"云同步未完成");
   const taskColumnDivider=(tabIndex=-1)=><button type="button" role="separator" aria-orientation="vertical" aria-label={t("拖动调整事项列宽度")} aria-valuemin={TASK_COLUMN_MIN} aria-valuemax={TASK_COLUMN_MAX} aria-valuenow={displayedTaskColumnWidth} tabIndex={tabIndex} className="timeline-column-divider" onPointerDown={startTaskColumnResize} onPointerMove={moveTaskColumnResize} onPointerUp={endTaskColumnResize} onPointerCancel={endTaskColumnResize} onLostPointerCapture={endTaskColumnResize} onKeyDown={keyTaskColumnResize}/>;
@@ -2158,17 +2466,19 @@ function TimelineWorkspace() {
   const hoveredSource=hoveredDependency?tasks.find(task=>task.id===hoveredDependency.source.taskId):undefined;
   const hoveredTarget=hoveredDependency?tasks.find(task=>task.id===hoveredDependency.target.taskId):undefined;
   const hoveredOutputs=hoveredDependency&&hoveredSource?dependencyOutputs(hoveredDependency,hoveredSource):[];
-  return <main onClick={event => { if (!(event.target as Element).closest("button,input,select,textarea,[role]")) {setSelectedTask(null);setSelectedEdge(null);if(!(event.target as Element).closest("[data-timeline-canvas]"))setPasteAnchor(null);} }} className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
+  return <main onClick={event => { if (!(event.target as Element).closest("button,input,select,textarea,[role]")) {setSelectedTask(null);setSelectedEdge(null);if(!(event.target as Element).closest("[data-timeline-canvas]"))setPasteAnchor(null);} }} className="min-h-screen bg-[var(--background)] text-[var(--foreground)]" data-layout={layoutMode}>
     <input ref={importInputRef} className="sr-only" type="file" accept="application/json,.json" onChange={readJsonImport}/>
     {archiveUndo?.timelineId===activeTimelineId && (archiveUndo.kind==="project"?archivedProjects:archivedTracks).some(item=>item.id===archiveUndo.id) &&
       <div role="status" className="app-toast fixed bottom-4 left-1/2 z-[150] flex -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg">
         {t("已归档「{0}」", t(archiveUndo.name))}
         <button className="toast-undo" onClick={()=>restoreArchivedItem(archiveUndo.kind,archiveUndo.id)}>{t("撤回")}</button>
       </div>}
-    {notice&&<div role="status" className="app-toast fixed left-1/2 top-3 z-[150] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg" onMouseEnter={()=>setNoticeHovered(true)} onMouseLeave={()=>setNoticeHovered(false)} onFocusCapture={()=>setNoticeHovered(true)} onBlurCapture={()=>setNoticeHovered(false)}><span>{t(notice)}</span>{projectUndoSeconds>0&&<button className="toast-undo" onClick={undoProjectDelete}>{t("撤回")} <span>{projectUndoSeconds}s</span></button>}<button aria-label={t("关闭提示")} onClick={()=>{setNotice("");setNoticeHovered(false);projectDeleteBackup.current=null;setProjectUndoSeconds(0);}}><X size={15}/></button></div>}
-    <header ref={headerRef} className="toolbar border-b border-[var(--border)] bg-[var(--card)]">
+    {notice&&mobile&&<div role="status" className="m-toast"><span>{t(notice)}</span>{notice===undoableNotice&&<button type="button" onClick={()=>stepHistory("undo")}>{t("撤回")}</button>}{projectUndoSeconds>0&&<button type="button" onClick={undoProjectDelete}>{t("撤回")} {projectUndoSeconds}s</button>}</div>}
+    {notice&&!mobile&&<div role="status" style={{top:panelTop}} className="app-toast fixed left-1/2 z-[150] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg" onMouseEnter={()=>setNoticeHovered(true)} onMouseLeave={()=>setNoticeHovered(false)} onFocusCapture={()=>setNoticeHovered(true)} onBlurCapture={()=>setNoticeHovered(false)}><span>{t(notice)}{notice===undoableNotice&&" "+t("Ctrl+Z 可撤销。")}</span>{notice===undoableNotice&&<button className="toast-undo" onClick={()=>stepHistory("undo")}>{t("撤回")}</button>}{projectUndoSeconds>0&&<button className="toast-undo" onClick={undoProjectDelete}>{t("撤回")} <span>{projectUndoSeconds}s</span></button>}<button aria-label={t("关闭提示")} onClick={()=>{setNotice("");setNoticeHovered(false);projectDeleteBackup.current=null;setProjectUndoSeconds(0);}}><X size={15}/></button></div>}
+    {!mobile&&<header ref={headerRef} className="toolbar border-b border-[var(--border)] bg-[var(--card)]">
       <div className="toolbar-brand">
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="squitle-menu" aria-label={t("展开菜单")} title="Squitle"><img src="/brand/squitle-pixel.png" alt="" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" onCloseAutoFocus={event=>finishMenuClose(event,"main-settings")}>
+          <DropdownMenuItem onSelect={()=>{pendingMenuEditor.current={key:"main-settings",open:openSyncSettings};}}>{syncProvider==="sites"?<Cloud/>:<HardDrive/>}{syncStatusLabel}</DropdownMenuItem>
           <DropdownMenuItem onSelect={()=>openSettingsAfterMenu("main-settings")}><Settings/>{t("设置")}</DropdownMenuItem>
           <DropdownMenuSeparator/>
           <DropdownMenuItem onSelect={()=>setArchiveOpen("project")}><Archive/>{t("已归档项目")}</DropdownMenuItem>
@@ -2186,14 +2496,24 @@ function TimelineWorkspace() {
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={t("切换语言")} title={t("切换语言")}><Globe className="size-4"/></Button></DropdownMenuTrigger><DropdownMenuContent align="start"><DropdownMenuItem onSelect={()=>setLanguage("zh")}>中文<span className="ml-auto">{language==="zh"?"✓":""}</span></DropdownMenuItem><DropdownMenuItem onSelect={()=>setLanguage("en")}>English<span className="ml-auto">{language==="en"?"✓":""}</span></DropdownMenuItem></DropdownMenuContent></DropdownMenu>
         <span className="toolbar-divider hidden sm:block" aria-hidden="true"/>
         <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="max-w-52 gap-1 px-2 font-semibold"><span className="truncate">{currentTimeline?.title||"TimeLine"}</span><ChevronDown className="size-4 shrink-0"/></Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="min-w-56">{timelines.map(item=><DropdownMenuItem key={item.documentId} disabled={item.documentId===activeTimelineId} onSelect={()=>void switchTimeline(item.documentId)}><span className="min-w-0 flex-1 truncate">{item.title}</span>{item.temporary?<span className="meta">{t("临时")}</span>:item.cloudOnly?<Cloud className="size-3.5"/>:item.documentId===activeTimelineId?<Check className="size-3.5"/>:null}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>
-        <button type="button" className="toolbar-sync-status hidden xl:inline-flex" data-state={syncStatus==="conflict"||syncStatus==="error"?"warning":undefined} title={syncProvider==="local"?t("项目、事项和设置保存在当前浏览器；更换设备不会自动同步。"):syncAccount?.email} onClick={()=>{setSettingsCategory("sync");setEditing(null);setNewProjectOpen(false);setSettingsOpen(true);}}>{syncProvider==="sites"?<Cloud className="size-3.5"/>:<HardDrive className="size-3.5"/>}<span>{syncStatusLabel}</span></button>
+        <button type="button" className="toolbar-sync-status hidden xl:inline-flex" data-state={syncStatus==="conflict"||syncStatus==="error"?"warning":undefined} data-sync={syncProvider==="local"?"local":syncStatus} aria-label={syncStatusLabel} title={syncProvider==="local"?t("项目、事项和设置保存在当前浏览器；更换设备不会自动同步。"):syncProvider==="webdav"?(webDavUsername||"WebDAV"):syncAccount?.email} onClick={openSyncSettings}>{syncProvider==="sites"?<Cloud className="size-3.5"/>:<HardDrive className="size-3.5"/>}<span>{syncStatusLabel}</span></button>
       </div>
       <div className="toolbar-actions flex-wrap">
-        {selectedTask && occurrenceLookup.has(selectedTask) && !editing && <Button size="sm" variant="outline" onClick={()=>requestOccurrenceDelete(selectedTask)}><Trash2/>{t("删除重复事项")}</Button>}
+        {selectedEntry && taskInProjectView(selectedEntry.task,visibleProjects) && !editing &&
+          <TaskActions key={selectedEntry.key} entry={selectedEntry} today={todayKey} anchor={barMenu} onCloseContext={()=>setBarMenu(null)}
+            onDone={setAgendaEntryDone} onMove={moveAgendaEntry} onEdit={(entry,element)=>openAgendaEntry(entry,element.matches(".task-body") ? element :
+              viewport.current?.querySelector<HTMLElement>(`button[data-task-motion="${CSS.escape(entry.key)}"]`)??element)} onDelete={deleteAgendaEntry}/>}
+        <Button variant="outline" size="sm" className="pin-today-toggle" aria-pressed={pinTodayProjects} title={t("将当日有未完成事项的项目置顶，其次为含逾期未完成事项的项目")} onClick={()=>setPinTodayProjects(value=>!value)}>
+          <Pin className="size-3.5" aria-hidden="true"/>{t("今日置顶")}{pinTodayProjects && visiblePinnedCount > 0 && <span className="rounded-full bg-accent px-1.5">{visiblePinnedCount}</span>}
+        </Button>
+        <ProjectFilterMenu projects={activeProjects} filter={projectFilter} onToggle={id=>{
+          projectFilter.toggle(id);setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);
+        }} onToggleAll={()=>{projectFilter.toggleAll();setSelectedTask(null);setSelectedEdge(null);setPasteAnchor(null);}}/>
         {currentTimeline?.temporary&&<Button size="sm" variant="outline" onClick={()=>void keepCurrentTimeline()}>{syncAccount?t("保留此 TimeLine"):t("登录后保留")}</Button>}
         <div className="date-navigation" role="group" aria-label={t("日期导航")}>
           <Button variant="ghost" size="icon" onClick={()=>setAnchor(addDays(anchor,zoom==="day"?-7:-28))} aria-label={t("上一段")}><ChevronLeft/></Button>
           <Button variant="ghost" onClick={()=>focusDate(new Date(),7)}>{t("今天")}</Button>
+          <label className="desktop-date-picker" title={t("跳到日期")}><CalendarDays size={16}/><input type="date" aria-label={t("跳到日期")} min="1000-01-01" max="9999-12-31" value={iso(anchor)} onChange={event=>{if(event.target.value && event.target.validity.valid)focusDate(new Date(event.target.value+"T00:00:00"));}}/></label>
           <Button variant="ghost" size="icon" onClick={()=>setAnchor(addDays(anchor,zoom==="day"?7:28))} aria-label={t("下一段")}><ChevronRight/></Button>
         </div>
         <Tabs className="zoom-control" value={zoom} onValueChange={v=>{const visibleDate=addDays(anchor,Math.floor(scrollOffset/cellWidth*stepDays));setAnchor(v==="month"?startOfMonth(visibleDate):visibleDate);setZoom(v as "day"|"week"|"month");setScrollOffset(0);lastScroll.current=0;if(viewport.current)viewport.current.scrollLeft=0;}}><TabsList><TabsTrigger value="day">{t("日")}</TabsTrigger><TabsTrigger value="week">{t("周")}</TabsTrigger><TabsTrigger value="month">{t("月")}</TabsTrigger></TabsList></Tabs>
@@ -2203,8 +2523,22 @@ function TimelineWorkspace() {
           <Popover><PopoverTrigger asChild><Button variant="ghost" size="icon" aria-label={t("操作帮助")} title={t("操作帮助")}><CircleHelp/></Button></PopoverTrigger><PopoverContent align="end"><div className="help-list"><strong>{t("操作帮助")}</strong>{["拖动事项边缘：调整日期或拉出连线","拖动空白处：平移时间","单击事项或连线：选中","双击事项：编辑；双击空白：新建","Ctrl / ⌘ + C：复制选中事项","Ctrl / ⌘ + X：剪切选中事项","单击空白日期后 Ctrl / ⌘ + V：从该处粘贴","Delete / Backspace：删除选中项","Ctrl / ⌘ + Z：撤销","编辑和设置中 Enter：保存"].map(item=><p key={item}>{t(item)}</p>)}</div></PopoverContent></Popover>
         </div>
       </div>
-    </header>
-    <section className={`workspace-shell px-4 py-4 duration-200 motion-reduce:transition-none lg:px-6 ${settingsResizing?"transition-none":"transition-[margin,width]"}`} style={{"--workspace-inset":workspaceInset} as React.CSSProperties}>
+    </header>}
+    {mobile&&ready&&<MobileShell key={activeTimelineId} filter={projectFilter} tasks={activeTasks} projects={activeProjects} fallbackColor={fallbackColor} typeColors={colors} today={todayKey} weekStart={weekStart} hideDone={mobileHideDone??completedMode==="hide"}
+      selected={mobileDate} onSelect={setMobileDate} onToggleDone={setAgendaEntryDone} onMove={moveAgendaEntry} onEdit={openAgendaEntry} onDelete={deleteAgendaEntry}
+      onCreateTask={(projectId,origin,date)=>addTaskToProject(projectId,origin,date,undefined,true)} onCreateProject={openNewProject} onEditProject={openRenameProject}
+      timelines={timelines} activeTimelineId={activeTimelineId} onSwitchTimeline={documentId=>void switchTimeline(documentId)}
+      keepTimeline={currentTimeline?.temporary?{label:syncAccount?t("保留此 TimeLine"):t("登录后保留"),onKeep:()=>void keepCurrentTimeline()}:undefined}
+      sync={{label:syncStatusLabel,state:syncProvider==="local"?"local":syncStatus,cloud:syncProvider==="sites",onOpen:openSyncSettings}}
+      todoTitle={inboxTitle} todoCount={todoItems.filter(item=>!item.done).length}
+      todo={<InboxPanel key={activeTimelineId} today={todayKey} embedded onSchedule={setScheduleTodo} items={todoItems} defaultKind={inboxKind} sort={inboxSort} collapsed={false} title={inboxTitle} size={inboxSize} glass={inboxGlass} completedVisibility={inboxCompleted} onSortChange={setInboxSort} onCollapse={setInboxCollapsed} onSizeChange={onInboxSizeChange} onChange={updateTodoItems} onDelete={deleteTodoItem} onRequestOccurrenceDelete={requestOccurrenceDelete} onUndoDelete={undoTodoDelete} onDrag={()=>undefined}/>}
+      menu={later=><>
+        <DropdownMenuItem onSelect={()=>later(()=>{setEditing(null);setNewProjectOpen(false);setMobileSettingsPage("root");setSettingsOpen(true);})}><Settings/>{t("设置")}{syncProvider!=="local"&&(syncStatus==="conflict"||syncStatus==="error")&&<b className="m-menu-alert" aria-label={syncStatusLabel}/>}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={()=>void openExample()}><BookOpen/>{t("打开示例")}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={()=>later(()=>setFeedbackOpen(true))}><Mail/>{t("意见反馈")}</DropdownMenuItem>
+      </>}/>}
+    {scheduleTodo&&<ScheduleTodoDialog item={scheduleTodo} projects={activeProjects} today={todayKey} defaultDate={scheduleTodo.date??(mobile&&mobileDate>todayKey?mobileDate:todayKey)} onConfirm={confirmScheduleTodo} onClose={()=>setScheduleTodo(null)}/>}
+    {!mobile&&<section className={`workspace-shell px-4 py-4 duration-200 motion-reduce:transition-none lg:px-6 ${settingsResizing?"transition-none":"transition-[margin,width]"}`} style={{"--workspace-inset":workspaceInset} as React.CSSProperties}>
 
       <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--card)]"><div ref={viewport} onDragOver={event=>{const target=inboxTarget(event);if(target){event.preventDefault();event.dataTransfer.dropEffect="link";trackInsertion(event.clientY);setInboxDrop({left:target.left,top:target.top,height:target.height});}else{setInboxDrop(null);clearInsertion();}}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node)){setInboxDrop(null);clearInsertion();}}} onDrop={dropInbox} onScroll={scrollViewport} className="overflow-auto timeline-viewport" style={{overflowAnchor:"none",overscrollBehaviorX:"contain"}}><div className="grid min-w-max" style={{ gridTemplateColumns: `${PROJECT_COLUMN_WIDTH}px ${displayedTaskColumnWidth}px ${totalWidth}px` }}>
         <div className="sticky top-0 left-0 z-[95] flex h-[88px] items-end border-b border-r border-[var(--border)] table-project bg-[var(--table-project)] px-4 pb-2 text-sm font-semibold">{t("项目")}</div>
@@ -2220,23 +2554,27 @@ function TimelineWorkspace() {
         </div>
         <button className="daily-label new-project-cell sticky left-0" style={{gridColumn:1,gridRow:2}} onClick={openNewProject}><Plus size={14}/><span>{t("新建项目")}</span></button>
         <div data-timeline-corner className="daily-label sticky" style={{gridColumn:2,gridRow:2,left:PROJECT_COLUMN_WIDTH}}>{t("当日待办")}{taskColumnDivider()}</div>
-        <div className="daily-header" style={{gridColumn:3,gridRow:2}}><DailyAgenda dates={agendaDates} width={cellWidth/stepDays} tasks={agendaTasks} inbox={inbox} colors={colors} onLocate={locateTaskFromAgenda} onComplete={(id,done)=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,done}:item)}))} onReturn={id=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,date:undefined}:item)}))} dragging={!!inboxDragging} onDrop={scheduleInbox}/></div>
-        <div className="sticky left-0 z-[90] table-project bg-[var(--table-project)]" style={{gridColumn:1,gridRow:3}}>{projectGroups.map(group=>{
-          const height=visibleRows.filter(row=>row.project.id===group.project.id).reduce((sum,row)=>sum+rowHeight(row),0);
-          return <div key={group.project.id} data-row-key={`project-${group.project.id}`} data-project-card={group.project.id} data-dragging={projectDrag===group.project.id||undefined} data-empty={group.tasks.length===0||undefined} data-collapsed={collapsedProjects.has(group.project.id)||undefined} className="project-card relative border-b border-r border-[var(--border)] table-project bg-[var(--table-project)] px-2 py-3" style={{height,borderBottomColor:"var(--table-projectLine)"}}>
+        <div className="daily-header" style={{gridColumn:3,gridRow:2}}><DailyAgenda today={todayKey} dates={agendaDates} width={cellWidth/stepDays} entries={agendaEntries} inbox={inbox} hideDone={completedMode==="hide"} colorOf={task=>firstVisibleProject(task,visibleProjects)?.color||colors[task.type]||fallbackColor} onLocate={locateTaskFromAgenda} onComplete={(id,done)=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,done}:item)}))} onReturn={id=>changeSchedule(current=>({...current,inbox:current.inbox.map(item=>item.id===id?{...item,date:undefined}:item)}))} dragging={!!inboxDragging} onDrop={scheduleInbox}/></div>
+        <div className="sticky left-0 z-[90] relative timeline-height-track table-project bg-[var(--table-project)]" style={{gridColumn:1,gridRow:3,height:rowsHeight}}>{projectGroups.map(group=>{
+          const bounds=projectBounds.get(group.project.id)??{top:0,height:COLLAPSED_PROJECT_HEIGHT};
+          const pinTier=pinTodayProjects?projectPinTier(group.project.id,todayProjectIds,overdueProjectIds):"other";
+          const isCollapsed=collapsedProjects.has(group.project.id);
+          return <div key={group.project.id} data-row-key={`project-${group.project.id}`} data-project-card={group.project.id} data-project-height={bounds.height} data-pin-tier={pinTier!=="other"?pinTier:undefined} data-dragging={projectDrag===group.project.id||undefined} data-empty={group.tasks.length===0||undefined} data-collapsed={isCollapsed||undefined} className="project-card absolute left-0 w-full border-b border-r border-[var(--border)] table-project bg-[var(--table-project)] px-2 py-3" style={{top:bounds.top,height:bounds.height,borderBottomColor:"var(--table-projectLine)"}}>
             <div className="flex min-w-0 items-start gap-1 pr-7">
               <button aria-label={t("拖动整行：{0}",t(group.project.name))} onPointerDown={event=>startProjectDrag(event,group.project.id)} onClick={event=>event.stopPropagation()} className="project-handle grid h-8 w-4 shrink-0 cursor-grab touch-none place-items-center text-slate-400"><GripVertical size={15}/></button>
-              <button onClick={()=>toggleProject(group.project.id)} className="flex min-w-0 flex-1 items-start gap-1.5 text-left"><ChevronDown size={15} className={`shrink-0 transition-transform ${collapsedProjects.has(group.project.id) ? "rotate-[-90deg]" : ""}`}/><span className="min-w-0"><span className="project-name block">{t(group.project.name)}</span>{!(group.tasks.length===0&&collapsedProjects.has(group.project.id))&&<span className="project-meta meta mt-1 block">{group.tasks.length} {t("项")}</span>}</span></button>
+              <button onClick={()=>toggleProject(group.project.id)} className="flex min-w-0 flex-1 items-start gap-1.5 text-left"><ChevronDown size={15} className={`project-chevron shrink-0 ${isCollapsed ? "rotate-[-90deg]" : ""}`}/><span className="min-w-0"><span className="project-name block">{t(group.project.name)}</span><span className="project-meta meta mt-1 flex flex-wrap items-center gap-1.5" aria-hidden={isCollapsed||undefined}><span>{group.tasks.length} {t("项")}</span>{pinTier==="today"&&<span className="project-today-badge"><Pin size={10} aria-hidden="true"/>{t("今日")}</span>}{pinTier==="overdue"&&<span className="project-overdue-badge"><Pin size={10} aria-hidden="true"/>{t("逾期")}</span>}</span></span></button>
             </div>
-            <DropdownMenu><DropdownMenuTrigger asChild><button className="project-actions absolute right-1 top-3 grid size-8 place-items-center rounded-lg" aria-label={t("{0}项目操作",t(group.project.name))}><Ellipsis size={17}/></button></DropdownMenuTrigger><DropdownMenuContent align="start" onCloseAutoFocus={event=>finishMenuClose(event,"project-"+group.project.id)}><DropdownMenuItem onSelect={()=>{pendingMenuEditor.current={key:"project-"+group.project.id,open:()=>openRenameProject(group.project)};}}><Pencil/>{t("重命名")}</DropdownMenuItem><DropdownMenuItem onSelect={()=>setProjectArchived(group.project,true)}><Archive/>{t("归档")}</DropdownMenuItem><DropdownMenuItem className="border-t text-[var(--destructive)]" onSelect={()=>requestProjectDelete(group.project)}><Trash2/>{t("删除项目")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+            <DropdownMenu><DropdownMenuTrigger asChild><button className="project-actions absolute right-1 top-3 grid size-8 place-items-center rounded-lg" aria-label={t("{0}项目操作",t(group.project.name))}><Ellipsis size={17}/></button></DropdownMenuTrigger><DropdownMenuContent align="start" onCloseAutoFocus={event=>finishMenuClose(event,"project-"+group.project.id)}><DropdownMenuItem onSelect={()=>{pendingMenuEditor.current={key:"project-"+group.project.id,open:()=>openRenameProject(group.project)};}}><Pencil/>{t("编辑项目")}</DropdownMenuItem><DropdownMenuItem onSelect={()=>setProjectArchived(group.project,true)}><Archive/>{t("归档")}</DropdownMenuItem><DropdownMenuItem className="border-t text-[var(--destructive)]" onSelect={()=>requestProjectDelete(group.project)}><Trash2/>{t("删除项目")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
           </div>;
         })}</div>
-        <div className="sticky z-[80] table-task bg-[var(--table-task)]" style={{gridColumn:2,gridRow:3,height:rowsHeight,left:PROJECT_COLUMN_WIDTH}}>
+        <div className="sticky z-[80] timeline-height-track table-task bg-[var(--table-task)]" style={{gridColumn:2,gridRow:3,height:rowsHeight,left:PROJECT_COLUMN_WIDTH}}>
           {visibleRows.map((row,index)=>{
             const trackTask=trackTaskForRow(row);
             const key=trackTask?rowId(trackTask):row.kind+row.project.id;
             const projectEnd=visibleRows[index+1]?.project.id!==row.project.id;
-            return <div key={row.project.id+key} data-row-key={"label-"+key} data-row-kind={row.kind} data-track-collapsed={row.kind==="summary"&&!!trackTask||undefined} className="schedule-row absolute left-0 w-full border-b border-r border-[var(--border)] table-task bg-[var(--table-task)]" style={{opacity:row.kind==="task"&&row.tasks.every(task=>task.status==="已完成")&&completedMode==="fade"?appearance.completedOpacity/100:1,top:rowTops[index],height:rowHeight(row),transition:"height 180ms ease",backgroundColor:row.kind==="add"?"var(--table-add)":row.kind==="task"&&rowDrag&&rowId(row.task)===rowId(tasks.find(task=>task.id===rowDrag.taskId)??row.task)?"var(--accent)":undefined,color:row.kind==="add"?"var(--table-add-text)":undefined,borderBottomColor:projectEnd?"var(--table-projectLine)":undefined}}>
+            const height=rowHeight(row);
+            const relTop=rowTops[index]-(projectBounds.get(row.project.id)?.top??0);
+            return <div key={row.project.id+key} data-row-key={"label-"+key} data-row-project={row.project.id} data-row-rel-top={relTop} data-row-height={height} data-row-kind={row.kind} data-track-collapsed={row.kind==="summary"&&!!trackTask||undefined} className="schedule-row absolute left-0 w-full border-b border-r border-[var(--border)] table-task bg-[var(--table-task)]" style={{opacity:row.kind==="task"&&row.tasks.every(task=>task.done)&&completedMode==="fade"?appearance.completedOpacity/100:1,top:rowTops[index],height,transition:`height ${ROW_MOTION_MS}ms ${ROW_MOTION_EASING}`,backgroundColor:row.kind==="add"?"var(--table-add)":row.kind==="task"&&rowDrag&&rowId(row.task)===rowId(tasks.find(task=>task.id===rowDrag.taskId)??row.task)?"var(--accent)":undefined,color:row.kind==="add"?"var(--table-add-text)":undefined,borderBottomColor:projectEnd?"var(--table-projectLine)":undefined}}>
               {row.kind==="insert" ? <div className="insertion-slot flex h-full items-center overflow-hidden px-4 text-xs text-blue-700">{row.phase==="ready" ? t("松开放入新行") : ""}</div> : trackTask && (row.kind==="task"||row.kind==="summary") ? (()=>{const track=trackFor(trackTask);return <div className="flex h-full items-center gap-1 pl-1.5 pr-2.5">
                 <button aria-label={t("拖动整行：{0}", t(track.title))} onPointerDown={event=>startRowDrag(event,trackTask,row.project.id)} onClick={event=>event.stopPropagation()} className="row-handle grid h-10 w-4 shrink-0 cursor-grab touch-none place-items-center text-slate-400"><GripVertical size={15}/></button>
                 <button type="button" className="track-collapse grid size-4 shrink-0 place-items-center" aria-expanded={row.kind==="task"} aria-label={t(row.kind==="task"?"折叠任务轨：{0}":"展开任务轨：{0}",t(track.title))} onClick={()=>toggleTrack(track.id)}><ChevronDown size={14}/></button>
@@ -2255,9 +2593,31 @@ function TimelineWorkspace() {
                 </span>
               </div>;})() : row.kind==="summary" ? <button className="h-full w-full px-4 text-left text-sm" onClick={()=>toggleProject(row.project.id)}>{t("项目摘要 ·")}{" "}{row.tasks.length} {" "}{t("项")}</button> : row.kind==="empty"&&collapsedProjects.has(row.project.id)?null:<button className="add-task-link flex h-full w-full items-center gap-2 px-4 text-left text-xs" onClick={event=>addTaskToProject(row.project.id,event.currentTarget)}><Plus size={14}/>{row.kind==="add" ? t("新事项") : t("添加第一个事项")}</button>}
             </div>;
-          })}{taskColumnDivider()}
+          })}
+          {[...projectTransitions.entries()].map(([projectId,transition])=>{
+            const bounds=projectBounds.get(projectId);
+            if(!bounds)return null;
+            return <div key={`exiting-label-${projectId}-${transition.token}`} data-project-transition={projectId} aria-hidden="true" className="pointer-events-none absolute left-0 z-[5] w-full overflow-hidden" style={{top:bounds.top,height:transition.mode==="collapsing"?transition.fromHeight:transition.fromHeight}}>
+              <div data-project-transition-inner className="relative w-full" style={{height:transition.fromHeight}}>
+                {transition.exitingRows.map((item,idx)=>{
+                  const row=item.row;
+                  const trackTask=trackTaskForRow(row);
+                  const last=idx===transition.exitingRows.length-1;
+                  return <div key={`exiting-l-${idx}`} className="schedule-row absolute left-0 w-full border-b border-r border-[var(--border)] table-task bg-[var(--table-task)]" style={{top:item.relTop,height:item.height,opacity:row.kind==="task"&&row.tasks.every(task=>task.done)&&completedMode==="fade"?appearance.completedOpacity/100:1,backgroundColor:row.kind==="add"?"var(--table-add)":undefined,color:row.kind==="add"?"var(--table-add-text)":undefined,borderBottomColor:last?"var(--table-projectLine)":undefined}}>
+                    {trackTask&&(row.kind==="task"||row.kind==="summary")?(()=>{const track=trackFor(trackTask);return <div className="flex h-full items-center gap-1 pl-1.5 pr-2.5">
+                      <span className="row-handle grid h-10 w-4 shrink-0 place-items-center text-slate-400"><GripVertical size={15}/></span>
+                      <span className="track-collapse grid size-4 shrink-0 place-items-center"><ChevronDown size={14} className={row.kind==="summary"?"rotate-[-90deg]":undefined}/></span>
+                      <span className="min-w-0 flex-1 text-left"><span className="task-row-name block truncate">{t(track.title)}</span>{row.kind==="task"&&<span className="row-details"><span className="category-dot" style={{"--task-color":colors[track.type]??fallbackColor} as React.CSSProperties}/><span className="meta track-type">{t(track.type)}</span></span>}</span>
+                      {row.kind==="task"&&<span className="track-row-side"><span className="meta track-count">{row.tasks.length} {" "}{t("项")}</span></span>}
+                    </div>;})():row.kind==="summary"?<div className="flex h-full w-full items-center px-4 text-left text-sm">{t("项目摘要 ·")}{" "}{row.tasks.length} {" "}{t("项")}</div>:row.kind==="add"||row.kind==="empty"?<div className="add-task-link flex h-full w-full items-center gap-2 px-4 text-left text-xs"><Plus size={14}/>{row.kind==="add"?t("新事项"):t("添加第一个事项")}</div>:null}
+                  </div>;
+                })}
+              </div>
+            </div>;
+          })}
+          {taskColumnDivider()}
         </div>
-<div ref={timeline} data-timeline-canvas onDoubleClick={createAtPoint} onClick={choosePasteAnchor} className={`relative select-none ${panning ? "cursor-grabbing" : "cursor-grab"}`} style={{ gridColumn:3,gridRow:3,backgroundColor:"var(--table-canvas)",width: totalWidth, height:rowsHeight, touchAction:"pan-y",isolation:"isolate",overflow:"clip",zIndex:0,clipPath:`inset(0 0 0 ${scrollOffset}px)` }} onPointerDown={startPan} onPointerMove={movePan} onPointerUp={endPan} onPointerCancel={endPan} onLostPointerCapture={endPan} onClickCapture={event=>{if(suppressPanClick.current){event.preventDefault();event.stopPropagation();suppressPanClick.current=false;}}}>
+<div ref={timeline} data-timeline-canvas onDoubleClick={createAtPoint} onClick={choosePasteAnchor} className={`relative timeline-height-track select-none ${panning ? "cursor-grabbing" : "cursor-grab"}`} style={{ gridColumn:3,gridRow:3,backgroundColor:"var(--table-canvas)",width: totalWidth, height:rowsHeight, touchAction:"pan-y",isolation:"isolate",overflow:"clip",zIndex:0,clipPath:`inset(0 0 0 ${scrollOffset}px)` }} onPointerDown={startPan} onPointerMove={movePan} onPointerUp={endPan} onPointerCancel={endPan} onLostPointerCapture={endPan} onClickCapture={event=>{if(suppressPanClick.current){event.preventDefault();event.stopPropagation();suppressPanClick.current=false;}}}>
           <div className="calendar-grid" aria-hidden="true">{calendarDays.map(date=><div key={date.toISOString()} className="calendar-column" style={{width:cellWidth/stepDays}} data-week={appearance.weekBoundaries&&date.getDay()===weekStart} data-month={date.getDate()===1} data-weekend={appearance.weekends&&(date.getDay()===0||date.getDay()===6)}/>)}</div>
           {todayOffset+TODAY_BAND_DAYS/stepDays>0&&todayOffset<cellCount&&<div aria-hidden="true" className={todayMarkerStyle==="band"?"today-band":"today-line"} style={{left:todayOffset*cellWidth,...(todayMarkerStyle==="band"?{width:TODAY_BAND_DAYS*cellWidth/stepDays}:{})}}/>}
           {pasteAnchor?.documentId===activeTimelineId&&(()=>{const day=differenceInCalendarDays(new Date(pasteAnchor.date+"T00:00:00"),anchor),index=visibleRows.findIndex(row=>row.project.id===pasteAnchor.projectId&&(pasteAnchor.rowKind==="task"?row.kind==="task"&&rowId(row.task)===pasteAnchor.rowId:row.kind===pasteAnchor.rowKind));if(index<0||day<0||day>=cellCount*stepDays)return null;return <div aria-hidden="true" className="pointer-events-none absolute z-[18] rounded-sm border border-dashed border-[var(--primary)]" style={{left:day*cellWidth/stepDays,top:rowTops[index],width:cellWidth/stepDays,height:rowHeight(visibleRows[index]),backgroundColor:"color-mix(in srgb, var(--primary) 12%, transparent)"}}/>;})()}
@@ -2267,7 +2627,7 @@ function TimelineWorkspace() {
             <circle cx={linkPreview.to.x} cy={linkPreview.to.y} r={linkPreview.target ? 7 : 4} fill={linkPreview.target ? "var(--accent)" : "var(--card)"} stroke="var(--primary)" strokeWidth="2"/>
             {linkPreview.target&&<text x={linkPreview.to.x+12} y={linkPreview.to.y-12} fill="var(--muted-foreground)" fontSize="12">{t("松开建立链接")}</text>}
           </svg>}
-          {selectedEdge&&<svg className="dependency-layer pointer-events-none absolute inset-0 z-[60] h-full w-full overflow-visible" aria-label={t("调整连线端点")}>
+          {selectedEdge&&<svg className="dependency-layer pointer-events-none absolute inset-0 z-[60] h-full w-full overflow-visible" data-transitioning={projectTransitions.size>0||undefined} aria-label={t("调整连线端点")}>
             {connections.filter(connection=>connection.edge.id===selectedEdge).map(connection=><g key={connection.key}>
               {(["source","target"] as const).map(end=>{const point=end==="source"?connection.from:connection.to;return <g key={end}>
                 <circle cx={point.x} cy={point.y} r="5" opacity={linkPreview ? 0 : 1} fill="var(--card)" stroke="var(--muted-foreground)" strokeWidth="1.8"/>
@@ -2277,7 +2637,7 @@ function TimelineWorkspace() {
             </g>)}
           </svg>}
           {inboxDrop&&<div className="inbox-drop" style={{left:inboxDrop.left,top:inboxDrop.top,width:cellWidth/stepDays,height:inboxDrop.height}}/>}
-          <svg className="dependency-layer pointer-events-none absolute inset-0 z-[25] h-full w-full overflow-visible" aria-label={t("事项依赖关系")}>
+          <svg className="dependency-layer pointer-events-none absolute inset-0 z-[25] h-full w-full overflow-visible" data-transitioning={projectTransitions.size>0||undefined} aria-label={t("事项依赖关系")}>
             {[...connections].sort((a,b)=>Number(a.edge.id===selectedEdge)-Number(b.edge.id===selectedEdge)).map(connection=>{
               const related=!!focusTask&&depths.has(connection.edge.source.taskId)&&depths.has(connection.edge.target.taskId);
               const isSelected=selectedEdge===connection.edge.id;
@@ -2305,19 +2665,55 @@ function TimelineWorkspace() {
             const trackTask=trackTaskForRow(row);
             const key=trackTask?rowId(trackTask):row.kind+row.project.id;
             const projectEnd=visibleRows[index+1]?.project.id!==row.project.id;
-            return <div key={row.project.id+key} data-row-key={"timeline-"+key} onDoubleClick={event=>{if(row.kind==="add")event.stopPropagation();}} className="schedule-row task-interaction-row absolute left-0 w-full border-b border-[var(--border)]" style={{top:rowTops[index],height:rowHeight(row),transition:"height 180ms ease",backgroundColor:row.kind==="add"?"var(--table-add)":row.kind==="task"&&rowDrag&&rowId(row.task)===rowId(tasks.find(task=>task.id===rowDrag.taskId)??row.task)?"var(--accent)":undefined,borderBottomColor:projectEnd?"var(--table-projectLine)":undefined}}>
+            const height=rowHeight(row);
+            const relTop=rowTops[index]-(projectBounds.get(row.project.id)?.top??0);
+            return <div key={row.project.id+key} data-row-key={"timeline-"+key} data-row-project={row.project.id} data-row-rel-top={relTop} data-row-height={height} onDoubleClick={event=>{if(row.kind==="add")event.stopPropagation();}} className="schedule-row task-interaction-row absolute left-0 w-full border-b border-[var(--border)]" style={{top:rowTops[index],height,transition:`height ${ROW_MOTION_MS}ms ${ROW_MOTION_EASING}`,backgroundColor:row.kind==="add"?"var(--table-add)":row.kind==="task"&&rowDrag&&rowId(row.task)===rowId(tasks.find(task=>task.id===rowDrag.taskId)??row.task)?"var(--accent)":undefined,borderBottomColor:projectEnd?"var(--table-projectLine)":undefined}}>
               {row.kind==="insert" ? <div className="insertion-slot h-full" aria-label={row.phase==="ready" ? t("松开放入新行") : t("正在展开新行")}/> : row.kind==="task" ? row.tasks.map(task=><div key={task.id} className="task-instance contents">{task.recurrence ? visibleOccurrences.get(task.id)?.map(item=>renderOccurrence(task,item)) : renderTask(task)}</div>) : row.kind==="summary" && row.tasks.length>0 ? (()=>{const task=summaryTask(row),g=taskGeometry(task);return <button onClick={()=>row.trackTask?toggleTrack(rowId(row.trackTask)):toggleProject(row.project.id)} className="task-body collapsed-summary-task absolute overflow-hidden whitespace-nowrap px-2" style={{left:g.left,width:g.width,top:summaryBarTop,height:summaryBarHeight,"--task-color":collapsedProjectColor} as React.CSSProperties}>{t(task.title)} · {row.tasks.length} {" "}{t("项")}</button>;})() : null}
+            </div>;
+          })}
+          {[...projectTransitions.entries()].map(([projectId,transition])=>{
+            const bounds=projectBounds.get(projectId);
+            if(!bounds)return null;
+            const pixelsPerDay=cellWidth/stepDays;
+            const milestoneSize=appearance.barHeight/Math.SQRT2;
+            return <div key={`exiting-timeline-${projectId}-${transition.token}`} data-project-transition={projectId} aria-hidden="true" className="pointer-events-none absolute left-0 z-[15] w-full overflow-hidden" style={{top:bounds.top,height:transition.fromHeight}}>
+              <div data-project-transition-inner className="relative w-full" style={{height:transition.fromHeight}}>
+                {transition.exitingRows.map((item,idx)=>{
+                  const row=item.row;
+                  const last=idx===transition.exitingRows.length-1;
+                  return <div key={`exiting-t-${idx}`} className="schedule-row absolute left-0 w-full border-b border-[var(--border)]" style={{top:item.relTop,height:item.height,backgroundColor:row.kind==="add"?"var(--table-add)":undefined,borderBottomColor:last?"var(--table-projectLine)":undefined}}>
+                    {row.kind==="task"?row.tasks.flatMap(task=>{
+                      if(task.recurrence){
+                        return (visibleOccurrences.get(task.id)??[]).filter(occ=>!(completedMode==="hide"&&occ.task.done)).map(occ=>{
+                          const left=dayDifference(agendaDates[0],occ.task.start)*pixelsPerDay;
+                          const width=taskBarWidth(dayDifference(occ.task.start,occ.task.end)+1,pixelsPerDay);
+                          return <div key={`${task.id}-${occ.slot}`} className="task-body absolute flex items-center overflow-hidden whitespace-nowrap px-2" style={{left,width,top:barTop,height:appearance.barHeight,"--task-color":colors[occ.task.type]||fallbackColor,opacity:occ.task.done&&completedMode==="fade"?appearance.completedOpacity/100:1} as React.CSSProperties}><span className="truncate">{t(occ.task.title)}</span></div>;
+                        });
+                      }
+                      const g=displayGeometry(task);
+                      if(g.placeholder&&!g.lead)return [];
+                      const color=colors[task.type]||fallbackColor;
+                      const opacity=task.done&&completedMode==="fade"?appearance.completedOpacity/100:1;
+                      if(g.placeholder)return [<div key={task.id} className="task-body task-placeholder absolute overflow-hidden" style={{left:g.left,top:barTop,width:g.width,height:appearance.barHeight,"--task-color":g.overflow?"var(--muted-foreground)":color,opacity} as React.CSSProperties}>{g.overflow?`+${g.overflow}`:g.placeholder==="future"?"›":"‹"}</div>];
+                      if(task.milestone)return [<div key={task.id} className="task-body milestone absolute flex rotate-45 items-center justify-center" style={{left:g.left+(g.width-milestoneSize)/2,top:(timelineRowHeight-milestoneSize)/2,width:milestoneSize,height:milestoneSize,"--task-color":color,opacity} as React.CSSProperties}><Diamond size={layoutTokens.arrowSize*2} className="-rotate-45"/></div>];
+                      return [<div key={task.id} className={`task-body absolute flex items-center overflow-hidden whitespace-nowrap ${g.width<=80?"px-[3px]":"px-2"}`} style={{left:g.left,width:g.width,top:barTop,height:appearance.barHeight,"--task-color":color,opacity} as React.CSSProperties}><span className="truncate">{t(task.title)}</span></div>];
+                    }):row.kind==="summary"&&row.tasks.length>0?(()=>{const task=summaryTask(row),g=taskGeometry(task);return <div className="task-body collapsed-summary-task absolute overflow-hidden whitespace-nowrap px-2" style={{left:g.left,width:g.width,top:summaryBarTop,height:summaryBarHeight,"--task-color":collapsedProjectColor} as React.CSSProperties}>{t(task.title)} · {row.tasks.length} {" "}{t("项")}</div>;})():null}
+                  </div>;
+                })}
+              </div>
             </div>;
           })}
 
         </div>
       </div></div></div>
       <div className="legend-filters" role="group" aria-label={t("按工作类型筛选")}>{Object.entries(colors).map(([name,color])=><button key={name} aria-pressed={categoryFilter===name} onClick={()=>setCategoryFilter(current=>current===name?null:name)} style={{"--task-color":color} as React.CSSProperties}><span className="category-dot"/>{t(name)}</button>)}{categoryFilter&&<button onClick={()=>setCategoryFilter(null)}>{t("显示全部")}</button>}</div>
-    </section>
-    {editing && !pendingOccurrenceDelete && <Dialog key={editing.id} modal={editorMode!=="adjacent"&&!taskPanelMode} open onOpenChange={open => { if (!open&&editing) saveTask(); }}><TaskEditorContent toolbarBottom={panelTop} anchor={adjacentAnchor} onCompositionStartCapture={()=>{taskEditorComposing.current=true;}} onCompositionEndCapture={()=>{window.setTimeout(()=>{taskEditorComposing.current=false;},0);}} onKeyDownCapture={event=>{if(taskEditorComposing.current||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return;saveOnEnter(event,saveTask);}} {...(taskPanelMode ? editorPresentation : {})} data-panel={taskPanelMode ? "true" : undefined} data-language={language} aria-describedby={undefined}
-      className="task-editor"
+    </section>}
+    {editing && !pendingOccurrenceDelete && <Dialog key={editing.id} modal={mobile||(editorMode!=="adjacent"&&!taskPanelMode)} open onOpenChange={open => { if (!open&&editing) saveTask(); }}><TaskEditorContent toolbarBottom={panelTop} anchor={adjacentAnchor} onCompositionStartCapture={()=>{taskEditorComposing.current=true;}} onCompositionEndCapture={()=>{window.setTimeout(()=>{taskEditorComposing.current=false;},0);}} onKeyDownCapture={event=>{if(taskEditorComposing.current||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return;saveOnEnter(event,saveTask);}} {...(taskPanelMode ? editorPresentation : {})} data-panel={taskPanelMode ? "true" : undefined} data-language={language} aria-describedby={undefined}
+      className={mobile?"task-editor mobile-sheet":"task-editor"}
       onOpenAutoFocus={event => {
-        if (adjacentAnchor && tasks.some(task => task.id === editing.id) && event.target instanceof HTMLElement) {
+        // Existing tasks open without focusing the title: anchored editors keep the canvas in view,
+        // and on phones a focused field would raise the keyboard and push the sheet up the screen.
+        if ((adjacentAnchor || mobile) && tasks.some(task => task.id === editing.id) && event.target instanceof HTMLElement) {
           event.preventDefault();
           event.target.focus({ preventScroll: true });
         }
@@ -2326,7 +2722,7 @@ function TimelineWorkspace() {
       <DialogTitle className="sr-only">{tasks.some(task => task.id === editing?.id) ? t("编辑事项") : t("新建科研事项")}</DialogTitle>
       {editing && <div key={editing.id} className="editor-fields">
         <div className="editor-heading">
-          <Input id="title" autoFocus={!adjacentAnchor || !tasks.some(task => task.id === editing.id)} aria-label={t("事项名称")} placeholder={t("事项名称")} value={editing.title}
+          <Input id="title" autoFocus={(!adjacentAnchor && !mobile) || !tasks.some(task => task.id === editing.id)} aria-label={t("事项名称")} placeholder={t("事项名称")} value={editing.title}
             onChange={event => setEditing({ ...editing, title: event.target.value })} />
           <Collapsible defaultOpen={!!creationMonth || !!occurrenceEdit}>
             <CollapsibleTrigger className="editor-date-summary">
@@ -2361,16 +2757,11 @@ function TimelineWorkspace() {
           </div>
           {customTypeOpen&&<div className="custom-type-editor"><Input data-enter-action="local" autoFocus maxLength={24} value={customTypeName} onChange={event=>setCustomTypeName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing&&event.nativeEvent.keyCode!==229){event.preventDefault();addWorkType(true);}}} placeholder={t("工作类型名称")}/><input type="color" value={customTypeColor} aria-label={t("自定义工作类型颜色")} onChange={event=>setCustomTypeColor(event.target.value)}/><Button type="button" variant="outline" onClick={()=>addWorkType(true)}>{t("添加")}</Button></div>}
           <div className="editor-row">
-            <Select value={editing.status} onValueChange={status => setEditing({ ...editing, status: status as Task["status"] })}>
-              <SelectTrigger size="sm" aria-label={t("状态")}>
-                <span className="editor-select-label">{t("状态")}</span>
-                {adjacentAnchor && <span className="editor-status-symbol" data-status={editing.status} aria-hidden="true">{editing.status === "已完成" && <Check size={10}/>}</span>}
-                <SelectValue/>
-              </SelectTrigger>
-              <SelectContent>{(["未开始", "进行中", "已完成"] as const).map(status =>
-                <SelectItem key={status} value={status}>{t(status)}</SelectItem>
-              )}</SelectContent>
-            </Select>
+            <label className="editor-done-row">
+              <span className="editor-select-label">{t("状态")}</span>
+              <span className="editor-phase" data-phase={taskPhase(editing,todayKey)}>{t(taskPhase(editing,todayKey))}</span>
+              <Switch checked={editing.done} aria-label={t("标记为已完成")} onCheckedChange={done=>setEditing({ ...editing, done })}/>
+            </label>
           </div>
         </div>
         <div className="editor-group">
@@ -2443,7 +2834,7 @@ function TimelineWorkspace() {
         {archiveOpen==="task" && archivedTasks.length===0 && <p className="meta">{t("这条时间线还没有已归档事项。")}</p>}
         {archiveOpen==="task" && archivedTasks.map(task => <section key={task.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
           <div className="min-w-0"><strong className="break-words">{t(task.title)}</strong>
-            <p className="meta">{projects.filter(project=>task.projectIds.includes(project.id)).map(project=>t(project.name)).join(" · ") || t("未分类")} · {task.start}{task.end!==task.start && " – "+task.end} · {t(task.status)}</p>
+            <p className="meta">{projects.filter(project=>task.projectIds.includes(project.id)).map(project=>t(project.name)).join(" · ") || t("未分类")} · {task.start}{task.end!==task.start && " – "+task.end} · {t(taskPhase(task,todayKey))}</p>
           </div>
           <Button variant="outline" size="sm" onClick={()=>restoreArchivedItem("task",task.id)}>{t("恢复事项")}</Button>
         </section>)}
@@ -2453,14 +2844,14 @@ function TimelineWorkspace() {
           return <section key={project.id} className="rounded-lg border p-3">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0"><strong className="break-words">{t(project.name)}</strong>
-                <p className="meta">{t("{0}/{1} 项已完成",items.filter(task=>task.status==="已完成").length,items.length)} · {t("{0} 归档",new Date(project.archivedAt!).toLocaleDateString(language==="zh"?"zh-CN":"en-US"))}</p>
+                <p className="meta">{t("{0}/{1} 项已完成",items.filter(task=>task.done).length,items.length)} · {t("{0} 归档",new Date(project.archivedAt!).toLocaleDateString(language==="zh"?"zh-CN":"en-US"))}</p>
               </div>
               <Button variant="outline" size="sm" onClick={()=>setProjectArchived(project,false)}>{t("恢复项目")}</Button>
             </div>
             <details className="mt-2 text-sm"><summary className="cursor-pointer">{t("查看事项")}</summary>
               {items.length===0 && <p className="meta">{t("项目中没有事项。")}</p>}
               <ul>{items.map(task=><li key={task.id} className="mt-2 border-t pt-2"><span>{t(task.title)}</span>
-                <p className="meta">{task.start}{task.end!==task.start && " – "+task.end} · {t(task.status)}</p></li>)}</ul>
+                <p className="meta">{task.start}{task.end!==task.start && " – "+task.end} · {t(taskPhase(task,todayKey))}</p></li>)}</ul>
             </details>
           </section>;
         })}
@@ -2478,8 +2869,16 @@ function TimelineWorkspace() {
         </div>
       </DialogContent>
     </Dialog>
-    <Dialog modal={!panelMode} open={newProjectOpen} onOpenChange={open => { setNewProjectOpen(open); if (!open) {setNewProjectName("");setEditingProjectId(null);} }}><DialogContent {...editorPresentation} data-panel={panelMode ? "true" : undefined} className="border-[var(--border)] bg-[var(--card)] sm:max-w-[420px]"><DialogHeader><DialogTitle>{t(editingProjectId?"重命名项目":"添加项目")}</DialogTitle><DialogDescription>{t(editingProjectId?"修改项目名称，不会影响其中的事项。":"新项目会立即出现在左侧项目栏中。")}</DialogDescription></DialogHeader><div className="grid gap-2 py-2"><Label htmlFor="project-name">{t("项目名称")}</Label><Input id="project-name" autoFocus value={newProjectName} onChange={e => setNewProjectName(e.target.value)} onCompositionStart={()=>{projectNameComposing.current=true;}} onCompositionEnd={()=>{window.setTimeout(()=>{projectNameComposing.current=false;},0);}} onKeyDown={e=>{if(projectNameComposing.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;saveOnEnter(e,saveProject);}} placeholder={t("例如：研究项目 A")} /></div><DialogFooter><Button variant="outline" onClick={() => setNewProjectOpen(false)}>{t("取消")}</Button><Button onClick={saveProject} disabled={!newProjectName.trim() || projects.some(project => project.id!==editingProjectId&&project.name.toLocaleLowerCase() === newProjectName.trim().toLocaleLowerCase())} className="bg-[var(--secondary)] text-[var(--foreground)] hover:bg-[var(--accent)]">{t(editingProjectId?"保存":"添加项目")}</Button></DialogFooter></DialogContent></Dialog>
-    <Dialog modal={!wideScreen} open={settingsOpen} onOpenChange={open=>{if(!open)captureSettingsWidth();setSettingsOpen(open);}}><DialogContent ref={settingsPanelRef} onKeyDown={event=>saveOnEnter(event,finishSettings)} {...settingsPresentation} data-panel={wideScreen ? "true" : undefined} className={`settings-window max-h-[90vh] bg-[var(--card)] sm:max-w-[900px] ${wideScreen?"settings-resizable":""}`}><DialogHeader><DialogTitle>{t("设置")}</DialogTitle><DialogDescription>{t("按类别调整 TimeLine、事项和 TodoList。")}</DialogDescription></DialogHeader>
+    <Dialog modal={!panelMode} open={newProjectOpen} onOpenChange={open => { setNewProjectOpen(open); if (!open) {setNewProjectName("");setEditingProjectId(null);} }}><DialogContent {...editorPresentation} data-panel={panelMode ? "true" : undefined} className="border-[var(--border)] bg-[var(--card)] sm:max-w-[420px]"><DialogHeader><DialogTitle>{t(editingProjectId?"编辑项目":"添加项目")}</DialogTitle><DialogDescription>{t(editingProjectId?"修改项目名称和颜色，不会影响其中的事项。":"新项目会立即出现在项目列表中。")}</DialogDescription></DialogHeader><div className="grid gap-2 py-2"><Label htmlFor="project-name">{t("项目名称")}</Label><Input id="project-name" autoFocus={!(mobile&&editingProjectId)} value={newProjectName} onChange={e => setNewProjectName(e.target.value)} onCompositionStart={()=>{projectNameComposing.current=true;}} onCompositionEnd={()=>{window.setTimeout(()=>{projectNameComposing.current=false;},0);}} onKeyDown={e=>{if(projectNameComposing.current||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;saveOnEnter(e,saveProject);}} placeholder={t("例如：研究项目 A")} /></div><div className="grid gap-2 pb-2"><Label>{t("项目颜色")}</Label><div className="project-color-picker" role="radiogroup" aria-label={t("项目颜色")}>{projectPalette.map(color=><button key={color} type="button" role="radio" aria-checked={newProjectColor.toLowerCase()===color.toLowerCase()} aria-label={color} style={{"--swatch":color} as React.CSSProperties} onClick={()=>setNewProjectColor(color)}/>)}<label className="project-color-custom" aria-checked={!projectPalette.some(color=>color.toLowerCase()===newProjectColor.toLowerCase())} style={{"--swatch":newProjectColor} as React.CSSProperties}><input type="color" value={newProjectColor} aria-label={t("自定义项目颜色")} onChange={event=>setNewProjectColor(event.target.value)}/></label></div></div><DialogFooter><Button variant="outline" onClick={() => setNewProjectOpen(false)}>{t("取消")}</Button><Button onClick={saveProject} disabled={!newProjectName.trim() || projects.some(project => project.id!==editingProjectId&&project.name.toLocaleLowerCase() === newProjectName.trim().toLocaleLowerCase())} className="bg-[var(--secondary)] text-[var(--foreground)] hover:bg-[var(--accent)]">{t(editingProjectId?"保存":"添加项目")}</Button></DialogFooter></DialogContent></Dialog>
+    {mobile&&<MobileSettings open={settingsOpen} page={mobileSettingsPage} onPage={setMobileSettingsPage} onClose={()=>setSettingsOpen(false)}
+      sync={{label:syncStatusLabel,state:syncProvider==="local"?"local":syncStatus,cloud:syncProvider==="sites",panel:syncSettingsPanel}}
+      weekStart={weekStart} onWeekStart={setWeekStart}
+      hideDone={mobileHideDone??completedMode==="hide"} onHideDone={value=>{setMobileHideDone(value);writeDevicePref(localStorage,MOBILE_HIDE_DONE_KEY,value?"1":"0");}}
+      workTypes={workTypes} defaultType={defaultTaskType} onDefaultType={value=>setDefaultTaskType(value as TaskType)} defaultDays={defaultDays} onDefaultDays={setDefaultDays}
+      todoTitle={inboxTitle} inboxKind={inboxKind} onInboxKind={setInboxKind} inboxHideDone={inboxCompleted==="hide"} onInboxHideDone={value=>setInboxCompleted(value?"hide":"show")}
+      theme={theme} onTheme={setTheme} primaryColor={primaryColor} onPrimaryColor={setPrimaryColor}
+      archived={{project:archivedProjects.length,track:archivedTracks.length,task:archivedTasks.length}} onArchive={kind=>{setSettingsOpen(false);setArchiveOpen(kind);}}/>}
+    <Dialog modal={!wideScreen} open={settingsOpen&&!mobile} onOpenChange={open=>{if(!open)captureSettingsWidth();setSettingsOpen(open);}}><DialogContent ref={settingsPanelRef} onKeyDown={event=>saveOnEnter(event,finishSettings)} {...settingsPresentation} data-panel={wideScreen ? "true" : undefined} className={`settings-window max-h-[90vh] bg-[var(--card)] sm:max-w-[900px] ${wideScreen?"settings-resizable":""}`}>{wideScreen&&<button type="button" role="separator" aria-orientation="vertical" aria-label={t("拖动调整设置面板宽度")} aria-valuemin={SETTINGS_WIDTH_MIN} aria-valuemax={SETTINGS_WIDTH_MAX} aria-valuenow={effectiveSettingsWidth} data-active={settingsResizing||undefined} className="settings-panel-resizer" onPointerDown={startSettingsPanelResize} onPointerMove={moveSettingsPanelResize} onPointerUp={endSettingsPanelResize} onPointerCancel={endSettingsPanelResize} onLostPointerCapture={endSettingsPanelResize} onKeyDown={keySettingsPanelResize}/>}<DialogHeader><DialogTitle>{t("设置")}</DialogTitle><DialogDescription>{t("按类别调整 TimeLine、事项和 TodoList。")}</DialogDescription></DialogHeader>
       <div ref={settingsLayoutRef} className="settings-layout" style={{"--settings-nav-width":`${settingsNavWidth}px`} as React.CSSProperties}>
         <nav className="settings-nav" aria-label={t("设置分类")}>{settingsPages.map(([value,label])=><button key={value} aria-current={settingsCategory===value?"page":undefined} onClick={()=>setSettingsCategory(value)}>{label}</button>)}</nav>
         <button type="button" className="settings-nav-divider" role="separator" aria-orientation="vertical" aria-label={t("拖动调整设置导航宽度")} aria-valuemin={SETTINGS_NAV_MIN} aria-valuemax={SETTINGS_NAV_MAX} aria-valuenow={settingsNavWidth} title={t("拖动调整设置导航宽度")} onPointerDown={startSettingsNavResize} onPointerMove={moveSettingsNavResize} onPointerUp={endSettingsNavResize} onPointerCancel={endSettingsNavResize} onLostPointerCapture={endSettingsNavResize} onKeyDown={keySettingsNavResize}/>
@@ -2491,31 +2890,16 @@ function TimelineWorkspace() {
             </DropdownMenu>}
           </div>
           {settingsCategory==="general"&&<>
-            <div className="setting-row"><div><strong>{t("编辑展示方式")}</strong><p>{t("选择编辑事项和新建内容的展示方式。")}</p></div><Tabs value={editorMode} onValueChange={value=>setEditorMode(restoreEditorMode(value))}><TabsList><TabsTrigger value="adjacent">{t("事项旁浮窗")}</TabsTrigger><TabsTrigger value="panel">{t("左侧展开")}</TabsTrigger><TabsTrigger value="dialog">{t("弹窗")}</TabsTrigger></TabsList></Tabs></div>
+            <div className="setting-row" data-disabled={mobile||undefined}><div><strong>{t("编辑展示方式")}</strong><p>{t("选择编辑事项和新建内容的展示方式。")}</p></div><Tabs value={editorMode} onValueChange={value=>setEditorMode(restoreEditorMode(value))}><TabsList><TabsTrigger value="adjacent">{t("事项旁浮窗")}</TabsTrigger><TabsTrigger value="panel">{t("左侧展开")}</TabsTrigger><TabsTrigger value="dialog">{t("弹窗")}</TabsTrigger></TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("事项悬停操作提示")}</strong><p>{t("悬停事项时显示可执行操作。")}</p></div><Switch checked={taskHoverHints} onCheckedChange={setTaskHoverHints} aria-label={t("事项悬停操作提示")}/></div>
             <details className="settings-disclosure"><summary>{t("高级")}</summary><div className="settings-disclosure-body">
               <div className="setting-row"><div><strong>{t("悬停扩张速度")}</strong></div><Tabs value={hoverSpeed} onValueChange={value=>setHoverSpeed(value as typeof hoverSpeed)}><TabsList><TabsTrigger value="fast">{t("快")}</TabsTrigger><TabsTrigger value="medium">{t("中")}</TabsTrigger><TabsTrigger value="slow">{t("慢")}</TabsTrigger></TabsList></Tabs></div>
               <div className="setting-row"><div><strong>{t("插入新行等待时间")}</strong><p>{t("事项停在两行之间后，提示和完整行依次展开。")}</p></div><PresetTabs value={insertionDelay} onChange={value=>setInsertionDelay(Number(value))} options={[[t("快"),150],[t("中"),300],[t("慢"),600]]}/></div>
             </div></details>
           </>}
-          {settingsCategory==="sync"&&<>
-            <div className="setting-row"><div><strong>{t("同步方式")}</strong><p>{t("本地保存始终开启；启用云端后，修改会自动同步到自己的其他设备。")}</p></div><Tabs value={syncProvider} onValueChange={value=>value==="sites"?enableCloudSync():value==="webdav"?selectWebDav():disableCloudSync()}><TabsList><TabsTrigger value="local">{t("仅本地")}</TabsTrigger><TabsTrigger value="sites">{t("Squitle 云端")}</TabsTrigger><TabsTrigger value="webdav">WebDAV</TabsTrigger></TabsList></Tabs></div>
-            {syncProvider!=="local"&&<div className="setting-row"><div><strong>{t("默认数据源")}</strong><p>{t("首次连接时按此选项处理；两端同时修改时会保留双方版本并询问，避免覆盖新编辑。")}</p></div><Tabs value={syncDataPreference} onValueChange={rememberSyncDataPreference}><TabsList><TabsTrigger value="ask">{t("每次询问")}</TabsTrigger><TabsTrigger value="merge">{t("自动合并")}</TabsTrigger><TabsTrigger value="cloud">{t("优先云端")}</TabsTrigger><TabsTrigger value="device">{t("优先此设备")}</TabsTrigger></TabsList></Tabs></div>}
-            {syncProvider==="webdav"&&<fieldset className="settings-section"><legend>{t("WebDAV 连接")}</legend>
-              <div className="setting-row"><div><strong>{t("服务")}</strong></div><Tabs value={webDavService} onValueChange={value=>{const service=value as typeof webDavService;setWebDavService(service);if(service==="nutstore")setWebDavUrl(NUTSTORE_WEBDAV_URL);}}><TabsList><TabsTrigger value="nutstore">{t("坚果云")}</TabsTrigger><TabsTrigger value="custom">{t("其他 WebDAV")}</TabsTrigger></TabsList></Tabs></div>
-              <div className="setting-row"><div><strong>{t("文件地址")}</strong><p>{t(webDavService==="nutstore"?"坚果云地址已自动设置，数据保存为根目录下的 squitle.json。":"请输入指向 JSON 文件的完整 HTTPS 地址。")}</p></div><Input data-enter-action="local" className="max-w-sm" value={webDavService==="nutstore"?NUTSTORE_WEBDAV_URL:webDavUrl} disabled={webDavService==="nutstore"} inputMode="url" autoCapitalize="none" spellCheck={false} onChange={event=>setWebDavUrl(event.target.value)} placeholder="https://example.com/dav/squitle.json"/></div>
-              <div className="setting-row"><div><strong>{t("账号")}</strong><p>{t(webDavService==="nutstore"?"填写坚果云登录邮箱。":"填写 WebDAV 用户名。")}</p></div><Input data-enter-action="local" className="max-w-xs" value={webDavUsername} autoCapitalize="none" spellCheck={false} onChange={event=>setWebDavUsername(event.target.value)}/></div>
-              <div className="setting-row"><div><strong>{t("应用密码")}</strong><p>{t(webDavService==="nutstore"?"请使用坚果云第三方应用密码，不要填写账户登录密码。":"请使用专门为 Squitle 创建的应用密码。")}</p></div><Input data-enter-action="local" className="max-w-xs" type="password" value={webDavPassword} autoComplete="off" onChange={event=>setWebDavPassword(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void connectWebDav();}}}/></div>
-              <div className="setting-row"><p className="meta">{t("连接信息只保存在当前浏览器，不写入 Squitle 云数据库。同步请求由 Squitle 后端临时转发。")}</p><Button variant="outline" disabled={webDavTesting} onClick={()=>void connectWebDav()}>{webDavTesting?<RefreshCw className="size-4 animate-spin"/>:<Link2 className="size-4"/>}{t(syncAccount?webDavEnabled?"重新连接":"连接并启用":"登录并连接")}</Button></div>
-            </fieldset>}
-            {!syncAccountChecked?<p className="meta">{t("正在检查登录状态…")}</p>:!syncAccount?(syncProvider==="webdav"?<p className="meta">{t("填写连接信息后，点击“登录并连接”。登录只用于保护同步接口，WebDAV 数据由你的 WebDAV 账号控制。")}</p>:<div className="setting-row"><div><strong>{t("登录后开启")}</strong><p>{t("不启用同步时无需账号；开启后，每个账号只读取自己的数据。")}</p></div><Button asChild><a href="/sync">{t("使用 ChatGPT 登录")}</a></Button></div>):<>
-              <div className="setting-row"><div><strong>{t("同步账号")}</strong><p>{syncAccount.email}</p></div><Button variant="outline" asChild><a href="/sync/signout">{t("退出登录")}</a></Button></div>
-              <div className="setting-row"><div><strong>{t("同步状态")}</strong><p>{lastSyncedAt?t("上次同步：{0}",new Date(lastSyncedAt).toLocaleString(language==="zh"?"zh-CN":"en-US")):t("尚未完成首次同步")}</p></div><Button variant="outline" disabled={syncProvider==="local"||(syncProvider==="webdav"&&!webDavEnabled)||syncStatus==="syncing"} onClick={()=>void performCloudSync()}><RefreshCw className={`size-4 ${syncStatus==="syncing"?"animate-spin":""}`}/>{t(syncStatus==="syncing"?"正在同步":"立即同步")}</Button></div>
-            </>}
-            <div className="setting-row"><div><strong>{t("数据存储")}</strong><p>{t("导出当前排期和设置，或从 JSON 备份恢复。")}</p></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={chooseJsonImport}><Upload className="size-4"/>{t("导入 JSON")}</Button><Button variant="outline" onClick={exportJson}><Download className="size-4"/>{t("导出 JSON")}</Button></div></div>
-            <fieldset className="settings-section"><legend>{t("TimeLine 管理")}</legend><div className="timeline-manager-list">{timelines.map(entry=><div key={entry.documentId} className="timeline-manager-row" data-active={entry.documentId===activeTimelineId||undefined}><Button type="button" size="sm" variant={entry.documentId===activeTimelineId?"secondary":"outline"} onClick={()=>void switchTimeline(entry.documentId)} disabled={entry.documentId===activeTimelineId}>{t(entry.documentId===activeTimelineId?"当前":"打开")}</Button><Input data-enter-action="local" maxLength={80} value={timelineDrafts[entry.documentId]??entry.title} onChange={event=>setTimelineDrafts(current=>({...current,[entry.documentId]:event.target.value}))} onKeyDown={event=>{if(event.key==="Enter"&&!event.nativeEvent.isComposing){event.preventDefault();void commitTimelineRename(entry);}}} aria-label={t("TimeLine 名称")}/><Button type="button" size="icon" variant="ghost" aria-label={t("保存名称")} onClick={()=>void commitTimelineRename(entry)}><Check className="size-4"/></Button><Button type="button" size="icon" variant="ghost" className="text-[var(--destructive)]" aria-label={t("删除 TimeLine：{0}",entry.title)} disabled={timelines.length<=1} onClick={()=>setPendingTimelineDelete(entry)}><Trash2 className="size-4"/></Button></div>)}</div><p className="meta">{t("选择要编辑的 TimeLine；名称会随云同步保存。至少保留一个 TimeLine。")}</p></fieldset>
-          </>}
+          {settingsCategory==="sync"&&syncSettingsPanel}
           {settingsCategory==="timeline"&&<>
+            <div className="setting-row"><div><strong>{t("置顶今日项目")}</strong><p>{t("将当日有未完成事项的项目排在最上方，其后为含逾期未完成事项的项目，其余保持原有顺序。")}</p></div><Switch checked={pinTodayProjects} onCheckedChange={setPinTodayProjects} aria-label={t("置顶今日项目")}/></div>
             <div className="setting-row"><div><strong>{t("每周起始日")}</strong></div><Tabs value={String(weekStart)} onValueChange={value=>setWeekStart(Number(value) as 0|1)}><TabsList><TabsTrigger value="1">{t("周一")}</TabsTrigger><TabsTrigger value="0">{t("周日")}</TabsTrigger></TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("当前时间标记")}</strong><p>{t("每小时更新；条状覆盖当前整点起的 2 小时。")}</p></div><Tabs value={todayMarkerStyle} onValueChange={value=>setTodayMarkerStyle(restoreTodayMarkerStyle(value))}><TabsList><TabsTrigger value="line">{t("线状")}</TabsTrigger><TabsTrigger value="band">{t("条状")}</TabsTrigger></TabsList></Tabs></div>
             <div className="setting-row"><div><strong>{t("日期显示密度")}</strong><p>{t("调整每天在时间轴上的宽度。")}</p></div><PresetTabs value={dayWidth} onChange={value=>setDayWidth(Number(value))} options={[[t("紧凑"),36],[t("标准"),54],[t("宽松"),68],[t("宽敞"),80]]}/></div>
@@ -2601,8 +2985,8 @@ function TimelineWorkspace() {
       </AlertDialogContent>
     </AlertDialog>
     <AlertDialog open={!!pendingProjectDelete} onOpenChange={open=>{if(!open)setPendingProjectDelete(null);}}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("删除项目“{0}”？",pendingProjectDelete?.project.name??"")}</AlertDialogTitle><AlertDialogDescription>{pendingProjectDelete?.cascade?t("该项目及其中的事项、里程碑和相关连线将被删除。删除后可在 5 秒内撤回。") : t("项目中的事项将移至未分类，日期、状态、备忘和任务关系都会保留。")}</AlertDialogDescription></AlertDialogHeader><label className="flex items-start gap-3 rounded-lg border border-[var(--border)] p-3"><Checkbox checked={pendingProjectDelete?.cascade??false} onCheckedChange={value=>setPendingProjectDelete(current=>current?{...current,cascade:value===true}:null)}/><span><strong>{t("同时永久删除项目中的全部事项")}</strong><span className="meta mt-1 block">{t("这会一并删除里程碑和与这些事项相连的依赖关系。")}</span></span></label><AlertDialogFooter><AlertDialogCancel>{t("取消")}</AlertDialogCancel><AlertDialogAction className="bg-[var(--destructive)] text-white hover:bg-[var(--destructive)]/90" onClick={confirmProjectDelete}>{t(pendingProjectDelete?.cascade?"确认全部删除":"删除项目")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
-    {ready&&(
-      <InboxPanel items={todoItems} defaultKind={inboxKind} sort={inboxSort} collapsed={inboxCollapsed} title={inboxTitle} size={inboxSize} glass={inboxGlass} completedVisibility={inboxCompleted} onSortChange={setInboxSort} onCollapse={setInboxCollapsed} onSizeChange={onInboxSizeChange} onChange={updateTodoItems} onDelete={deleteTodoItem} onRequestOccurrenceDelete={requestOccurrenceDelete} onUndoDelete={undoTodoDelete} onDrag={id=>{setInboxDragging(id);if(!id){setInboxDrop(null);clearInsertion();}}}/>
+    {ready&&!mobile&&(
+      <InboxPanel key={activeTimelineId} today={todayKey} onSchedule={setScheduleTodo} items={todoItems} defaultKind={inboxKind} sort={inboxSort} collapsed={inboxCollapsed} title={inboxTitle} size={inboxSize} glass={inboxGlass} completedVisibility={inboxCompleted} onSortChange={setInboxSort} onCollapse={setInboxCollapsed} onSizeChange={onInboxSizeChange} onChange={updateTodoItems} onDelete={deleteTodoItem} onRequestOccurrenceDelete={requestOccurrenceDelete} onUndoDelete={undoTodoDelete} onDrag={id=>{setInboxDragging(id);if(!id){setInboxDrop(null);clearInsertion();}}}/>
     )}
   </main>;
 }

@@ -1,10 +1,10 @@
 {
   "name": "squitle",
-  "version": "0.6.1",
-  "description": "A local-first timeline scheduler with optional personal cloud sync.",
+  "version": "0.8.0",
+  "description": "A local-first timeline scheduler with optional WebDAV multi-device sync.",
   "private": true,
   "license": "MIT",
-  "homepage": "https://timeline-planner.blah330903.chatgpt.site",
+  "homepage": "https://squitle.tzhush.top",
   "repository": {
     "type": "git",
     "url": "https://github.com/Tz-Hu/SquiTLe.git"
@@ -23,12 +23,10 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "check:version": "node scripts/check-release-version.mjs",
     "check": "pnpm lint && pnpm test && pnpm typecheck && pnpm build",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
-    "@cloudbase/js-sdk": "^3.9.3",
     "@floating-ui/react-dom": "2.1.9",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",

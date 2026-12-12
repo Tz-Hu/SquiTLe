@@ -17,3 +17,10 @@ export function visiblePortDays(lastDay:number,left:number,pixelsPerDay:number,v
   const last=Math.min(lastDay,Math.ceil((viewEnd-left)/pixelsPerDay));
   return Array.from({length:Math.max(0,last-first+1)},(_,i)=>first+i);
 }
+export const MAX_FOLDED_PLACEHOLDERS=3;
+/** Slot of the index-th folded task (farthest-first; slot 0 sits on the viewport edge). Beyond `max`, the farthest tasks merge into one overflow chip at slot 0. */
+export function foldedSlot(index:number,count:number,max=MAX_FOLDED_PLACEHOLDERS):{slot:number;overflow:number;lead:boolean}{
+  if(count<=max)return {slot:index,overflow:0,lead:true};
+  const merged=count-(max-1);
+  return index<merged?{slot:0,overflow:merged,lead:index===merged-1}:{slot:index-merged+1,overflow:0,lead:true};
+}

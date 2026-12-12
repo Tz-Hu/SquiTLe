@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {BrowserSyncCheckpointStore,documentFingerprint,remoteRevisionChanged,syncScheduleDocument,type CloudRevision,type CloudScheduleSnapshot,type CloudScheduleStore} from "../lib/sync/cloud-sync.ts";
+import {BrowserSyncCheckpointStore,checkpointFrom,documentFingerprint,remoteRevisionChanged,syncScheduleDocument,type CloudRevision,type CloudScheduleSnapshot,type CloudScheduleStore} from "../lib/sync/cloud-sync.ts";
 import {DOCUMENT_KIND,type ScheduleDocument} from "../lib/persistence/persistence.ts";
 
 const document=(revision:number,title:string,device="device-a"):ScheduleDocument=>({
@@ -15,11 +15,13 @@ const document=(revision:number,title:string,device="device-a"):ScheduleDocument
 
 class MemoryCloud implements CloudScheduleStore{
   snapshot:CloudScheduleSnapshot|null=null;
+  saves=0;
   async load(){return this.snapshot;}
   async loadRevision(){return this.snapshot&&{documentId:this.snapshot.documentId,serverRevision:this.snapshot.serverRevision,updatedAt:this.snapshot.updatedAt};}
   async save(value:ScheduleDocument,expected:CloudRevision|null){
     const actual=this.snapshot?.serverRevision??null;
     if(actual!==expected)throw new Error("revision_conflict");
+    this.saves+=1;
     this.snapshot={documentId:value.documentId,serverRevision:(typeof actual==="number"?actual:0)+1,updatedAt:value.updatedAt,document:value};
     return this.snapshot;
   }
@@ -29,6 +31,7 @@ class MemoryStorage{
   values=new Map<string,string>();
   getItem(key:string){return this.values.get(key)??null;}
   setItem(key:string,value:string){this.values.set(key,value);}
+  removeItem(key:string){this.values.delete(key);}
 }
 
 test("first sync uploads the local document to an empty cloud",async()=>{
@@ -100,4 +103,19 @@ test("checkpoint storage isolates cloud providers and accepts opaque revisions",
   webdav.save(checkpoint);
   assert.deepEqual(webdav.load("document-1"),checkpoint);
   assert.equal(sites.load("document-1"),null);
+  webdav.clear("document-1");
+  assert.equal(webdav.load("document-1"),null);
+});
+
+test("sync returns remote-deleted instead of recreating when remote disappears after a checkpoint",async()=>{
+  const base=document(2,"Shared");
+  const cloud=new MemoryCloud();
+  cloud.snapshot={documentId:base.documentId,serverRevision:2,updatedAt:base.updatedAt,document:base};
+  const checkpoint=checkpointFrom(cloud.snapshot);
+  cloud.snapshot=null;
+
+  const result=await syncScheduleDocument(base,checkpoint,cloud);
+  assert.equal(result.status,"remote-deleted");
+  assert.equal(cloud.saves,0);
+  assert.equal(cloud.snapshot,null);
 });

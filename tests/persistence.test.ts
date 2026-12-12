@@ -26,6 +26,17 @@ test("v5 data gains independent task-track metadata",()=>{
   assert.deepEqual(migrated.tracks,[{id:"row-1",title:"事项 A",type:"实验"}]);
 });
 
+test("v7 three-way status collapses to a completion flag, including recurrence exceptions",()=>{
+  const migrated=migratePersistedState({projects:[],edges:[],dataVersion:7,tasks:[
+    {id:"a",status:"未开始"},{id:"b",status:"进行中"},{id:"c",status:"已完成"},{id:"d"},
+    {id:"r",status:"进行中",recurrence:{frequency:"weekly",exceptions:{"2026-12-09":{status:"已完成"},"2026-12-16":{title:"x"},"2026-12-23":null}}},
+  ]});
+  const tasks=migrated.tasks as Array<Record<string,unknown>>;
+  assert.deepEqual(tasks.map(task=>task.done),[false,false,true,false,false]);
+  assert.ok(tasks.every(task=>!("status" in task)));
+  assert.deepEqual((tasks[4].recurrence as {exceptions:unknown}).exceptions,{"2026-12-09":{done:true},"2026-12-16":{title:"x"},"2026-12-23":null});
+});
+
 test("export envelope can be imported",()=>{
   const backup=createBackup(oldState);
   assert.equal(backup.kind,BACKUP_KIND);

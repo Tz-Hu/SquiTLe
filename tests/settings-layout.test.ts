@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_WIDTH_DEFAULT,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX,SETTINGS_NAV_DEFAULT,SETTINGS_NAV_MIN,SETTINGS_NAV_MAX} from "../lib/presentation/settings-layout.ts";
+import {clampSettingsPanelWidth,migrateInteractionDefaults,storedSettingsWidth,clampSettingsNavWidth,SETTINGS_WIDTH_DEFAULT,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX,SETTINGS_NAV_DEFAULT,SETTINGS_NAV_MIN,SETTINGS_NAV_MAX} from "../lib/presentation/settings-layout.ts";
 
 test("settings navigation stays draggable while preserving usable detail width",()=>{
   assert.equal(clampSettingsNavWidth(80,900),SETTINGS_NAV_MIN);
@@ -17,6 +17,13 @@ test("missing and corrupt stored widths use defaults, while valid widths survive
   assert.equal(storedSettingsWidth("720",SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX),720);
   assert.equal(storedSettingsWidth(400,SETTINGS_WIDTH_MIN,SETTINGS_WIDTH_MAX),480);
   assert.equal(storedSettingsWidth("420",SETTINGS_NAV_MIN,SETTINGS_NAV_MAX),260);
+});
+
+test("settings panel width clamps to viewport so it never overlaps workspace or leaves a gap",()=>{
+  assert.equal(clampSettingsPanelWidth(720,1440),720);
+  assert.equal(clampSettingsPanelWidth(960,1000),664);
+  assert.equal(clampSettingsPanelWidth(300,1440),SETTINGS_WIDTH_MIN);
+  assert.equal(clampSettingsPanelWidth(1200,1920),SETTINGS_WIDTH_MAX);
 });
 
 test("legacy personal defaults move to Interaction once and preserve newer choices",()=>{

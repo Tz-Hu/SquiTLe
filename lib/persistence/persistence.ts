@@ -1,4 +1,4 @@
-export const CURRENT_DATA_VERSION = 7;
+export const CURRENT_DATA_VERSION = 8;
 export const BACKUP_KIND = "schedule-timeline-backup";
 export const DOCUMENT_KIND = "schedule-timeline-document";
 
@@ -34,6 +34,21 @@ export const isScheduleDocument=(value:unknown):value is ScheduleDocument=>isRec
   &&typeof value.updatedAt==="string"
   &&typeof value.updatedBy==="string"&&value.updatedBy.length>0
   &&isRecord(value.data);
+
+// v8: three-way stored status collapses to a completion flag; phase is derived from dates.
+function completionPatch(patch:Record<string,unknown>){
+  const {status,...rest}=patch;
+  return status===undefined||typeof rest.done==="boolean"?rest:{...rest,done:status==="已完成"};
+}
+export function migrateTaskCompletion(task:Record<string,unknown>){
+  const next=completionPatch(task);
+  if(typeof next.done!=="boolean")next.done=false;
+  const recurrence=next.recurrence;
+  if(isRecord(recurrence)&&isRecord(recurrence.exceptions)){
+    next.recurrence={...recurrence,exceptions:Object.fromEntries(Object.entries(recurrence.exceptions).map(([slot,patch])=>[slot,isRecord(patch)?completionPatch(patch):patch]))};
+  }
+  return next;
+}
 
 export function migratePersistedState(input: unknown): PersistedState {
   if (!isRecord(input)) throw new Error("invalid_backup");
@@ -75,6 +90,9 @@ export function migratePersistedState(input: unknown): PersistedState {
       if(!tracks.has(id))tracks.set(id,{id,title:typeof value.title==="string"&&value.title.trim()?value.title:"未命名任务轨",type:typeof value.type==="string"&&value.type?value.type:"整理"});
     }
     state={...state,tracks:[...tracks.values()],dataVersion:6};
+  }
+  if(version<=7){
+    state={...state,tasks:(state.tasks as unknown[]).map(task=>isRecord(task)?migrateTaskCompletion(task):task),dataVersion:8};
   }
   const tracks = (Array.isArray(state.tracks) ? state.tracks : []).flatMap(track => {
     if (!isRecord(track) || typeof track.id !== "string" || typeof track.title !== "string" || typeof track.type !== "string") return [];

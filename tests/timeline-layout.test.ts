@@ -20,7 +20,7 @@ test('task column leaves usable room for the timeline', () => {
 });
 
 test('collapsed projects keep one readable text line while staying compact', () => {
-  assert.equal(COLLAPSED_PROJECT_HEIGHT,22);
+  assert.equal(COLLAPSED_PROJECT_HEIGHT,28);
   assert.ok(COLLAPSED_PROJECT_HEIGHT<=64/2);
-  assert.deepEqual(collapsedSummaryBounds(32),{top:2,bottom:20,height:18});
+  assert.deepEqual(collapsedSummaryBounds(32),{top:2,bottom:26,height:24});
 });

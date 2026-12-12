@@ -4,7 +4,7 @@ export type TaskType = string;
 import type {InboxKind,InboxUrgency} from "./inbox";
 
 export type TaskOutput = { id: string; text: string };
-export type Task = ArchiveState & { id: string; recurrence?: RecurrenceRule; rowId?: string; title: string; memo?: string; outputs?: TaskOutput[]; projectIds: string[]; order: Record<string, number>; type: TaskType; start: string; end: string; status: "未开始" | "进行中" | "已完成"; milestone?: boolean; urgency?:InboxUrgency; todoKind?:InboxKind };
+export type Task = ArchiveState & { id: string; recurrence?: RecurrenceRule; rowId?: string; title: string; memo?: string; outputs?: TaskOutput[]; projectIds: string[]; order: Record<string, number>; type: TaskType; start: string; end: string; done: boolean; milestone?: boolean; urgency?:InboxUrgency; todoKind?:InboxKind };
 export type TransferMode = "move" | "copy" | "share";
 export type Port = { taskId: string; day: number; side: "top" | "bottom" };
 export type Dependency = { id: string; source: Port; target: Port; outputIds?: string[] };
@@ -33,8 +33,8 @@ export function dependencyOutputs(edge:Pick<Dependency,"outputIds">,source:Pick<
   return outputs.flatMap((output,index)=>selected.has(output.id)?[{...output,number:index+1}]:[]);
 }
 
-export function dependencyIsCompleted(edge:Pick<Dependency,"target">,tasks:Pick<Task,"id"|"status">[]){
-  return tasks.find(task=>task.id===edge.target.taskId)?.status==="已完成";
+export function dependencyIsCompleted(edge:Pick<Dependency,"target">,tasks:Pick<Task,"id"|"done">[]){
+  return tasks.find(task=>task.id===edge.target.taskId)?.done===true;
 }
 
 export function pruneDependencyOutputs(edges:Dependency[],taskId:string,outputs:TaskOutput[]){

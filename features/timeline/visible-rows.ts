@@ -8,13 +8,13 @@ export function buildProjectRows(group:ProjectGroup,projectCollapsed:boolean,col
   const {project,tasks,rows}=group;
   if(!tasks.length)return [{kind:"empty",project}];
   if(projectCollapsed){
-    const unfinished=tasks.filter(task=>task.status!=="已完成");
+    const unfinished=tasks.filter(task=>!task.done);
     return unfinished.length ? [{kind:"summary",project,tasks:unfinished}] : [{kind:"empty",project}];
   }
   const result:VisibleRow[]=rows.map(items=>{
     const task=items[0];
     if(collapsedTracks.has(rowId(task))){
-      return {kind:"summary",project,trackTask:task,tasks:items.filter(item=>item.status!=="已完成")};
+      return {kind:"summary",project,trackTask:task,tasks:items.filter(item=>!item.done)};
     }
     return {kind:"task",project,task,tasks:items};
   });

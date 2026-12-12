@@ -1,8 +1,14 @@
-import { redirect } from "next/navigation";
-import { chatGPTSignOutPath } from "@/app/chatgpt-auth";
-
-export const dynamic = "force-dynamic";
+import Link from "next/link";
 
 export default function SyncSignOutPage() {
-  redirect(chatGPTSignOutPath("/"));
+  return (
+    <main className="grid min-h-screen place-items-center bg-[var(--background)] p-6 text-[var(--foreground)]">
+      <div className="space-y-3 text-center">
+        <p className="text-sm text-[var(--muted-foreground)]">开源个人版未启用内置账号会话。</p>
+        <Link className="inline-flex rounded-md border border-[var(--border)] px-4 py-1.5 text-sm" href="/">
+          返回
+        </Link>
+      </div>
+    </main>
+  );
 }

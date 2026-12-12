@@ -1,9 +1,8 @@
 export type InboxKind = "checklist" | "numbered" | "bullet";
 export type InboxUrgency = "none" | "low" | "medium" | "high";
 export type InboxSort = "manual" | "urgency" | "date";
-export type InboxTaskStatus="未开始"|"进行中"|"已完成";
 export type InboxTimeTone="normal"|"orange"|"red";
-export type InboxItem = {id:string; text:string; kind:InboxKind; done:boolean; urgency:InboxUrgency; date?:string; endDate?:string; taskId?:string; status?:InboxTaskStatus; unclassified?:boolean};
+export type InboxItem = {id:string; text:string; kind:InboxKind; done:boolean; urgency:InboxUrgency; date?:string; endDate?:string; taskId?:string; unclassified?:boolean};
 export const inboxKinds:InboxKind[] = ["checklist","numbered","bullet"];
 export const inboxUrgencies:InboxUrgency[] = ["none","low","medium","high"];
 const urgencyRank:Record<InboxUrgency,number>={none:0,low:1,medium:2,high:3};
@@ -75,14 +74,12 @@ export function inboxGlassStyle(strength:number){
 }
 const epochDay=(date:string)=>Math.floor(Date.UTC(Number(date.slice(0,4)),Number(date.slice(5,7))-1,Number(date.slice(8,10)))/86400000);
 export function inboxTimeTone(item:InboxItem,today:string):InboxTimeTone{
-  if(item.done||item.status==="已完成"||!item.date)return "normal";
+  if(item.done||!item.date)return "normal";
   const end=item.endDate??item.date;
   if(end<today)return "red";
   const startDay=epochDay(item.date),endDay=epochDay(end),todayDay=epochDay(today);
-  const total=Math.max(1,endDay-startDay+1),remaining=todayDay<startDay?total:Math.max(0,endDay-todayDay+1);
+  if(todayDay<startDay)return "normal";
+  const total=Math.max(1,endDay-startDay+1),remaining=Math.max(0,endDay-todayDay+1);
   const percent=remaining/total*100;
-  const status=item.status??(today<item.date?"未开始":"进行中");
-  if(status==="未开始")return percent<50?"red":percent<=75?"orange":"normal";
-  if(status==="进行中")return percent<25?"red":percent<=50?"orange":"normal";
-  return "normal";
+  return percent<25?"red":percent<=50?"orange":"normal";
 }

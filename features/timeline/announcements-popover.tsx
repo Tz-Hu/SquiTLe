@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Bell } from "lucide-react";
 import { useLocale } from "@/components/providers/locale-provider";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { announcements } from "@/lib/presentation/announcements";
 
 const keyPrefix = "squitle-announcement-read:";
@@ -21,7 +21,8 @@ function loadReadIds() {
   }
 }
 
-export function AnnouncementsPopover() {
+/** Without props it renders its own bell; with `anchor` it opens beside that element, driven by `open`. */
+export function AnnouncementsPopover({ anchor, open, onOpenChange }: { anchor?: ReactElement; open?: boolean; onOpenChange?: (open: boolean) => void } = {}) {
   const { t } = useLocale();
   const [readIds, setReadIds] = useState(loadReadIds);
   const [showRead, setShowRead] = useState(false);
@@ -54,13 +55,13 @@ export function AnnouncementsPopover() {
   }
 
   return (
-    <Popover onOpenChange={open => { if (open) setShowRead(false); }}>
-      <PopoverTrigger asChild>
+    <Popover open={open} onOpenChange={next => { if (next) setShowRead(false); onOpenChange?.(next); }}>
+      {anchor ? <PopoverAnchor asChild>{anchor}</PopoverAnchor> : <PopoverTrigger asChild>
         <Button variant="ghost" size="icon" className="relative" aria-label={bellLabel} title={bellLabel}>
           <Bell/>
           {unread > 0 && <span aria-hidden="true" className="absolute right-1.5 top-1.5 size-2 rounded-full bg-primary ring-2 ring-background"/>}
         </Button>
-      </PopoverTrigger>
+      </PopoverTrigger>}
       <PopoverContent align="end" collisionPadding={12} aria-label={t("公告")}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-[min(24rem,calc(100vw-24px))] flex-col gap-0 overflow-hidden p-0">
         <div className="flex items-center justify-between gap-3 border-b py-2 pl-4 pr-2">

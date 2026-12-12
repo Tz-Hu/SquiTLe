@@ -1,5 +1,6 @@
 import type {Dependency,Task} from "./schedule.ts";
 import {canPlaceItem,rowId} from "./rows.ts";
+import {migrateTaskCompletion} from "../persistence/persistence.ts";
 
 export const TASK_CLIPBOARD_STORAGE_KEY="squitle-task-clipboard-v1";
 
@@ -32,7 +33,7 @@ export function parseTaskClipboard(raw:string|null):TaskClipboardPayload|null{
     const value=JSON.parse(raw) as Partial<TaskClipboardPayload>;
     const task=value.task as Partial<Task>|undefined;
     if(value.version!==1||(value.kind!=="copy"&&value.kind!=="cut")||typeof value.sourceDocumentId!=="string"||!task||typeof task.id!=="string"||typeof task.title!=="string"||!Array.isArray(task.projectIds)||typeof task.order!=="object"||typeof task.start!=="string"||typeof task.end!=="string")return null;
-    return value as TaskClipboardPayload;
+    return {...value,task:migrateTaskCompletion(task as Record<string,unknown>) as unknown as Task} as TaskClipboardPayload;
   }catch{return null;}
 }
 

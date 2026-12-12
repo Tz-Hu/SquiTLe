@@ -1,17 +1,16 @@
-import { getChatGPTUser } from "@/app/chatgpt-auth";
-
 export const dynamic = "force-dynamic";
 
+/**
+ * The open-source personal edition uses Local Storage and WebDAV for multi-device sync.
+ * Connect your own identity provider here if you want account-based cloud sync.
+ */
 export async function GET() {
-  const user = await getChatGPTUser();
-  if (!user) {
-    return Response.json(
-      { signedIn: false },
-      { status: 401, headers: { "cache-control": "no-store" } },
-    );
-  }
+  return Response.json({ error: "unauthorized" }, { status: 401, headers: { "cache-control": "no-store" } });
+}
+
+export async function PATCH() {
   return Response.json(
-    { signedIn: true, email: user.email, displayName: user.displayName },
-    { headers: { "cache-control": "no-store" } },
+    { error: "cloud_sync_not_configured" },
+    { status: 501, headers: { "cache-control": "no-store" } },
   );
 }

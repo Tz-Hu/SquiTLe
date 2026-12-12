@@ -4,7 +4,7 @@ import type {Task} from "../lib/domain/schedule.ts";
 import {changeOccurrence, occurrencesInRange, schedulesOverlap, seriesOverlapsItself, nextOccurrenceDate, frequencyLabels, type Frequency} from "../lib/domain/recurrence.ts";
 import {createBackup,parseBackup} from "../lib/persistence/persistence.ts";
 
-const training:Task={id:"training",title:"田径训练",start:"2026-12-09",end:"2026-12-09",projectIds:["sport"],order:{sport:0},status:"未开始",type:"训练",recurrence:{frequency:"weekly"}};
+const training:Task={id:"training",title:"田径训练",start:"2026-12-09",end:"2026-12-09",projectIds:["sport"],order:{sport:0},done:false,type:"训练",recurrence:{frequency:"weekly"}};
 const slots=(tasks:Task[],from="2026-12-01",to="2027-01-01")=>tasks.flatMap(task=>occurrencesInRange(task,from,to).map(x=>x.task.start)).sort();
 
 test("weekly dates are inclusive, calendar-based, and expand in distant windows",()=>{
@@ -14,13 +14,13 @@ test("weekly dates are inclusive, calendar-based, and expand in distant windows"
   assert.equal(slots([{...training,end:"2026-12-11"}],"2026-12-17","2026-12-17")[0],"2026-12-16");
 });
 test("editing one date preserves its original identity, including outside the window and after reload",()=>{
-  const [series]=changeOccurrence(training,"2026-12-16","single",{...training,start:"2027-03-04",end:"2027-03-04",status:"已完成"},"unused");
+  const [series]=changeOccurrence(training,"2026-12-16","single",{...training,start:"2027-03-04",end:"2027-03-04",done:true},"unused");
   const state=parseBackup(JSON.stringify(createBackup({projects:[],tasks:[series],edges:[],tracks:[]})));
   const saved=state.tasks[0] as Task;
   assert.deepEqual(slots([saved]),["2026-12-09","2026-12-23","2026-12-30"]);
   const [moved]=occurrencesInRange(saved,"2027-03-04","2027-03-04");
   assert.equal(moved.scheduled,"2026-12-16");
-  assert.equal(moved.task.status,"已完成");
+  assert.equal(moved.task.done,true);
   assert.deepEqual(occurrencesInRange(changeOccurrence(saved,moved.scheduled,"single",null,"unused")[0],"2027-03-04","2027-03-04"),[]);
 });
 test("rescheduling a series from one week preserves the past and future skipped weeks",()=>{
@@ -36,13 +36,13 @@ test("opening an occurrence without changing it keeps the original series",()=>{
   for(const scope of ["single","future"] as const)assert.equal(changeOccurrence(training,item.scheduled,scope,item.task,"unused")[0],training);
 });
 test("future deletion uses the original weekly slot and preserves completed history after reload",()=>{
-  const [completed]=changeOccurrence(training,training.start,"single",{...training,status:"已完成"},"");
+  const [completed]=changeOccurrence(training,training.start,"single",{...training,done:true},"");
   const [moved]=changeOccurrence(completed,"2026-12-16","single",{...training,start:"2026-12-24",end:"2026-12-24"},"");
   const [selected]=occurrencesInRange(moved,"2026-12-24","2026-12-24");
   const remaining=changeOccurrence(moved,selected.scheduled,"future",null,"");
   const saved=parseBackup(JSON.stringify(createBackup({projects:[],tasks:remaining,edges:[],tracks:[]}))).tasks as Task[];
   assert.deepEqual(slots(saved),[training.start]);
-  assert.equal(occurrencesInRange(saved[0],training.start,training.start)[0].task.status,"已完成");
+  assert.equal(occurrencesInRange(saved[0],training.start,training.start)[0].task.done,true);
   assert.deepEqual(slots(saved,"2036-12-01","2036-12-31"),[]);
 });
 test("track overlap respects later weeks, exceptions, moved sessions, and finite series",()=>{

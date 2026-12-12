@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://timeline-planner.blah330903.chatgpt.site">Use SquiTLe</a> ·
+  <a href="https://squitle.tzhush.top">Use SquiTLe</a> ·
   <a href="#features">Features</a> ·
   <a href="#fork-and-customize">Fork & customize</a>
 </p>
@@ -25,7 +25,7 @@ SquiTLe is a local-first personal timeline planner. Open the website and start p
 
 ## Just want to use it?
 
-Open the [SquiTLe web app](https://timeline-planner.blah330903.chatgpt.site). Nothing to install.
+Open the [SquiTLe web app](https://squitle.tzhush.top). Nothing to install.
 
 By default, your data stays in this browser. You can export a JSON backup at any time and enable sync later if you need it.
 
@@ -36,17 +36,18 @@ By default, your data stays in this browser. You can export a JSON backup at any
 - Add milestones, dependencies, and task outputs.
 - Keep TodoList items and timeline tasks in the same data model.
 - Undo, redo, copy, cut, and paste tasks at the position you choose.
-- Manage multiple TimeLines with one account.
+- Manage multiple TimeLines with local storage or WebDAV.
+- Responsive desktop Gantt and mobile portrait/landscape views (side-by-side calendar + agenda, or full-month bars).
 - Switch between Chinese and English, light and dark themes, and custom appearance options.
-- Always-available local storage, with optional SquiTLe Cloud or WebDAV / Nutstore sync.
+- Always-available local storage, with built-in login-free WebDAV / Nutstore multi-device sync (and optional SquiTLe Cloud on the official site).
 
 ## Data and privacy
 
 | Mode | Where your data lives | What to know |
 | --- | --- | --- |
 | Local only | This browser's local storage | Clearing browser data or switching devices does not move it automatically |
-| SquiTLe Cloud | Your account space on the official site | Requires sign-in and is intended for syncing your own devices |
-| WebDAV / Nutstore | A WebDAV file you choose | Connection details stay on the current device |
+| WebDAV / Nutstore | A WebDAV file you choose | Works without signing in; connection details stay on the current device |
+| SquiTLe Cloud (official site) | Your account space on `squitle.tzhush.top` | Optional hosted multi-device sync on the official site |
 
 Whichever mode you use, export a JSON backup regularly. See [Data and sync](docs/data-and-sync.md) for the document format and conflict rules.
 
@@ -70,9 +71,9 @@ Before committing or deploying:
 pnpm check
 ```
 
-Local-only mode needs no database or account system. A fork does not inherit the official SquiTLe Cloud service; connect your own identity provider and database if you need account-based sync.
+Local-only mode and WebDAV / Nutstore multi-device sync work out of the box without any account system or database.
 
-The repository includes a WebDAV implementation, but its proxy still uses the official site's identity checks. Replace that validation when self-hosting. There is not yet a one-click deployment template for every platform.
+This open-source repository is the personal/self-hosted edition and does not include the official site's multi-user account management or production deployment setup. If you want account-based cloud sync in your fork, plug your own identity provider and database into `app/api/sync/*`.
 
 If you publish a customized version, please replace the SquiTLe name and logo so it is not mistaken for the official site.
 
@@ -84,7 +85,7 @@ features/            Timeline, task, and TodoList features
 components/          Shared components and UI primitives
 lib/domain/          Task, track, dependency, and TodoList rules
 lib/persistence/     Document format, local storage, and TimeLine index
-lib/sync/            Cloud, CloudBase, and WebDAV adapters
+lib/sync/            Cloud sync interfaces and WebDAV adapter
 lib/presentation/    Appearance, layout, date headers, and i18n
 db/ + drizzle/       Cloud database definitions and migrations
 tests/               Core rule regression tests

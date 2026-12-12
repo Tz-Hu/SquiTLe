@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {expandedInset,foldedSide,portOffset,visiblePortDays,taskBarWidth} from '../lib/presentation/task-presentation.ts';
+import {expandedInset,foldedSide,portOffset,visiblePortDays,taskBarWidth,foldedSlot} from '../lib/presentation/task-presentation.ts';
 
 test('handle inset follows the expanded task boundary',()=>{
   assert.equal(expandedInset(100,1),0);
@@ -37,4 +37,13 @@ test('long tasks generate only the visible dates, including partial boundary day
   assert.equal(days[0],1000);assert.equal(days.at(-1),1010);
   assert.equal(days.length,11);
   assert.deepEqual(visiblePortDays(2,1000,54,0,540),[]);
+});
+
+test('folded placeholders cap at three slots and merge the farthest into one overflow chip',()=>{
+  assert.deepEqual([0,1,2].map(i=>foldedSlot(i,3)),[{slot:0,overflow:0,lead:true},{slot:1,overflow:0,lead:true},{slot:2,overflow:0,lead:true}]);
+  const five=[0,1,2,3,4].map(i=>foldedSlot(i,5));
+  assert.deepEqual(five.map(s=>s.slot),[0,0,0,1,2]);
+  assert.deepEqual(five.map(s=>s.lead),[false,false,true,true,true]);
+  assert.equal(five[2].overflow,3);
+  assert.equal(new Set(five.filter(s=>s.lead).map(s=>s.slot)).size,3);
 });

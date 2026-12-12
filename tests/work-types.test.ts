@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type {Task} from "../lib/domain/schedule.ts";
 import {restoreWorkTypeColors,deleteWorkType,renameWorkType,replaceWorkType} from "../lib/domain/work-types.ts";
 
-const task=(id:string,type:string):Task=>({id,title:id,type,projectIds:["p"],order:{p:0},start:"2026-09-01",end:"2026-09-02",status:"未开始"});
+const task=(id:string,type:string):Task=>({id,title:id,type,projectIds:["p"],order:{p:0},start:"2026-09-01",end:"2026-09-02",done:false});
 
 test("deleting a work type reassigns its tasks and removes its color",()=>{
   const result=deleteWorkType({论文:"#111111",整理:"#222222"},"论文");

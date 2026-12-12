@@ -28,6 +28,7 @@ export type SyncCheckpoint={
 export type SyncResult=
   |{status:"uploaded"|"current";document:ScheduleDocument;checkpoint:SyncCheckpoint}
   |{status:"downloaded";document:ScheduleDocument;checkpoint:SyncCheckpoint}
+  |{status:"remote-deleted";local:ScheduleDocument;checkpoint:SyncCheckpoint}
   |{status:"initial-choice"|"conflict";local:ScheduleDocument;remote:CloudScheduleSnapshot;checkpoint:SyncCheckpoint|null};
 
 export interface CloudScheduleStore{
@@ -79,6 +80,9 @@ export async function syncScheduleDocument(
 ):Promise<SyncResult>{
   const remote=await cloud.load(local.documentId);
   if(!remote){
+    if(checkpoint&&checkpoint.documentId===local.documentId){
+      return {status:"remote-deleted",local,checkpoint};
+    }
     const uploaded=await cloud.save(local,null);
     return {status:"uploaded",document:uploaded.document,checkpoint:checkpointFrom(uploaded,now)};
   }
@@ -137,5 +141,10 @@ export class BrowserSyncCheckpointStore{
 
   save(checkpoint:SyncCheckpoint){
     this.storage.setItem(this.key(checkpoint.documentId),JSON.stringify(checkpoint));
+  }
+
+  clear(documentId:string){
+    const removable=this.storage as KeyValueStorage&{removeItem?:(key:string)=>void};
+    removable.removeItem?.(this.key(documentId));
   }
 }

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import type {Task} from "../lib/domain/schedule.ts";
 import {reconcileTracks,taskTypeForTrack,tracksFromTasks} from "../lib/domain/tracks.ts";
 
-const task=(id:string,rowId:string,title=id,type="论文"):Task=>({id,rowId,title,type,projectIds:["p"],order:{p:0},start:"2026-09-01",end:"2026-09-02",status:"未开始"});
+const task=(id:string,rowId:string,title=id,type="论文"):Task=>({id,rowId,title,type,projectIds:["p"],order:{p:0},start:"2026-09-01",end:"2026-09-02",done:false});
 
 test("one track is created for every task row",()=>{
   assert.deepEqual(tracksFromTasks([task("a","row","轨道"),task("b","row","另一事项")]),[{id:"row",title:"轨道",type:"论文"}]);
@@ -39,7 +39,7 @@ test("archiving a track hides every member together and preserves the other trac
   const visible=visibleProjectTasks(tasks,[project],tracks);
   assert.deepEqual(visible,[tasks[2]]);
   const edge:Dependency={id:"edge",source:{taskId:"a",day:0,side:"bottom"},target:{taskId:"c",day:0,side:"top"}};
-  const edited=reconcileTodoList(tasks,[edge],projectTasksToTodo(visible),"2026-09-01",new Set(visible.map(item=>item.id)));
+  const edited=reconcileTodoList(tasks,[edge],projectTasksToTodo(visible),new Set(visible.map(item=>item.id)));
   assert.deepEqual(edited.tasks.slice(0,2),tasks.slice(0,2));
   assert.deepEqual(edited.edges,[edge]);
   assert.deepEqual(visibleProjectTasks([...tasks,task("d","r1")],[project],tracks),visible);
@@ -53,7 +53,7 @@ test("archiving a track hides every member together and preserves the other trac
 });
 
 test("a collapsed track summarizes unfinished tasks independently of its project and siblings",()=>{
-  const done={...task("a","row-1"),status:"已完成" as const};
+  const done={...task("a","row-1"),done:true};
   const open=task("b","row-1"),other=task("c","row-2");
   const group={project:{id:"p",name:"A",color:"blue"},tasks:[done,open,other],rows:[[done,open],[other]]};
   const collapsed=new Set(["row-1"]);

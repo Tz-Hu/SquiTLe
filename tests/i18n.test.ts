@@ -1,12 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
 import ts from 'typescript';
 import {english,translate} from '../lib/presentation/i18n.ts';
 import {visibleMonthSegment} from '../lib/presentation/calendar-header.ts';
 
 test('every literal translation key in the UI has English copy',()=>{
-  for(const file of ['features/timeline/timeline-app.tsx','components/shared/manual-date-field.tsx','features/inbox/inbox-panel.tsx','features/inbox/daily-agenda.tsx']){
+  const mobileFiles=readdirSync('features/mobile').filter(name=>name.endsWith('.tsx')).map(name=>'features/mobile/'+name);
+  for(const file of ['features/timeline/timeline-app.tsx','features/timeline/task-actions.tsx','features/timeline/project-filter-menu.tsx','features/inbox/use-span-label.ts','components/shared/manual-date-field.tsx','features/inbox/inbox-panel.tsx','features/inbox/daily-agenda.tsx',...mobileFiles]){
     const tree=ts.createSourceFile(file,readFileSync(file,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
     function check(n:ts.Node){
       if(ts.isCallExpression(n)&&n.expression.getText(tree)==='t'&&n.arguments[0]){
@@ -21,7 +22,7 @@ test('every literal translation key in the UI has English copy',()=>{
         if(/[\u3400-\u9fff]/u.test(visible))assert.ok(['中文','2026年8月6日'].includes(visible),`Untranslated JSX text: ${visible}`);
       }
       // Translating display text must never change stored enum values or CSS status hooks.
-      if(ts.isJsxAttribute(n)&&['value','data-status','key'].includes(n.name.getText(tree)))assert.ok(!n.initializer?.getText(tree).includes('t('));
+      if(ts.isJsxAttribute(n)&&['value','data-status','data-phase','key'].includes(n.name.getText(tree)))assert.ok(!n.initializer?.getText(tree).includes('t('));
       ts.forEachChild(n,check);
     }check(tree);
   }
@@ -41,4 +42,9 @@ test('month labels center in the visible merged-header region',()=>{
   assert.deepEqual(visibleMonthSegment(0,1000,900,600),{left:900,width:100});
   assert.deepEqual(visibleMonthSegment(1000,900,900,600),{left:0,width:500});
   assert.equal(visibleMonthSegment(2000,900,0,600).width,0);
+});
+
+test('notices leave shortcut hints to the toast, which shows Ctrl+Z on desktop and an undo button on phones',()=>{
+  const source=readFileSync('features/timeline/timeline-app.tsx','utf8');
+  assert.deepEqual([...source.matchAll(/(?:setNotice|notifyUndoable)\([^;]*?Ctrl\+Z/g)].map(match=>match[0]),[]);
 });

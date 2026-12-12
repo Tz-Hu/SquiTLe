@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {DOCUMENT_KIND,type ScheduleDocument} from "../lib/persistence/persistence.ts";
 import {mergeScheduleDocuments} from "../lib/sync/merge-documents.ts";
 
-const task=(id:string,title:string,start="2026-09-23",end=start)=>({id,title,start,end,projectIds:["project-a"],order:{"project-a":0},type:"工程",status:"未开始" as const,memo:""});
+const task=(id:string,title:string,start="2026-09-23",end=start)=>({id,title,start,end,projectIds:["project-a"],order:{"project-a":0},type:"工程",done:false,memo:""});
 const document=(updatedAt:string,tasks:ReturnType<typeof task>[],extra:Record<string,unknown>={}):ScheduleDocument=>({
   kind:DOCUMENT_KIND,schemaVersion:6,documentId:"document-1",revision:1,updatedAt,updatedBy:"device",
   data:{dataVersion:6,projects:[{id:"project-a",name:"Project A",color:"#123456"}],tasks,edges:[],tracks:tasks.map(item=>({id:item.id,title:item.title,type:item.type})),inbox:[],...extra},

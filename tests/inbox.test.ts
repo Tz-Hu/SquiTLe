@@ -36,13 +36,14 @@ test('TodoList sorting keeps completed items last and undated items visible',()=
   assert.equal(isInboxItemOverdue(items[2],'2026-09-18'),true);
   assert.equal(isInboxItemOverdue(items[3],'2026-09-18'),false);
 });
-test('TodoList time colors use status and inclusive remaining schedule percentage',()=>{
+test('TodoList time colors derive from dates and inclusive remaining schedule percentage',()=>{
   const base={id:'a',text:'task',kind:'checklist' as const,done:false,urgency:'none' as const,date:'2026-09-01',endDate:'2026-09-10'};
-  assert.equal(inboxTimeTone({...base,status:'未开始'},'2026-09-06'),'orange'); // 50% remains
-  assert.equal(inboxTimeTone({...base,status:'未开始'},'2026-09-07'),'red');
-  assert.equal(inboxTimeTone({...base,status:'进行中'},'2026-09-06'),'orange');
-  assert.equal(inboxTimeTone({...base,status:'进行中'},'2026-09-09'),'red');
-  assert.equal(inboxTimeTone({...base,status:'已完成',done:true},'2026-09-11'),'normal');
+  assert.equal(inboxTimeTone(base,'2026-08-31'),'normal'); // not started
+  assert.equal(inboxTimeTone(base,'2026-09-05'),'normal'); // 60% remains
+  assert.equal(inboxTimeTone(base,'2026-09-06'),'orange'); // 50% remains
+  assert.equal(inboxTimeTone(base,'2026-09-09'),'red'); // 20% remains
+  assert.equal(inboxTimeTone(base,'2026-09-11'),'red'); // overdue
+  assert.equal(inboxTimeTone({...base,done:true},'2026-09-11'),'normal');
   assert.equal(isInboxItemOverdue(base,'2026-09-06'),false);
 });
 test('TodoList date ranges format with slashes and spaced en-dash',()=>{

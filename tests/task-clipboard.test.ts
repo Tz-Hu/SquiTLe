@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type {Task} from "../lib/domain/schedule.ts";
 import {copyTaskSnapshot,parseTaskClipboard,taskFromClipboard,type TaskClipboardPayload} from "../lib/domain/task-clipboard.ts";
 
-const task=(id:string,start="2026-09-01",end="2026-09-03"):Task=>({id,rowId:"row-1",title:id,memo:"memo",outputs:[{id:"output-1",text:"result"}],projectIds:["p1"],order:{p1:2},type:"实验",start,end,status:"未开始"});
+const task=(id:string,start="2026-09-01",end="2026-09-03"):Task=>({id,rowId:"row-1",title:id,memo:"memo",outputs:[{id:"output-1",text:"result"}],projectIds:["p1"],order:{p1:2},type:"实验",start,end,done:false});
 const ids=()=>{let index=0;return()=>`new-${++index}`;};
 
 test("copy snapshot is detached from mutable task fields",()=>{
@@ -48,4 +48,12 @@ test("clipboard parser rejects unrelated or malformed data",()=>{
 test("cut clipboard can retain detached dependency snapshots",()=>{
   const payload:TaskClipboardPayload={version:1,kind:"cut",sourceDocumentId:"one",task:task("source"),edges:[{id:"edge",source:{taskId:"source",day:2,side:"bottom"},target:{taskId:"target",day:0,side:"top"},outputIds:["output-1"]}]};
   assert.deepEqual(parseTaskClipboard(JSON.stringify(payload)),payload);
+});
+
+test("clipboard payloads copied before v8 gain a completion flag",()=>{
+  const legacy={...task("old"),status:"已完成"} as Record<string,unknown>;
+  delete legacy.done;
+  const parsed=parseTaskClipboard(JSON.stringify({version:1,kind:"copy",sourceDocumentId:"doc",task:legacy}));
+  assert.equal(parsed?.task.done,true);
+  assert.ok(!("status" in (parsed?.task??{})));
 });

@@ -1,6 +1,6 @@
 import type {Task} from "./schedule.ts";
 
-type OccurrenceFields = Pick<Task, "start" | "end" | "title" | "status" | "type" | "memo" | "milestone" | "outputs" | "urgency" | "todoKind">;
+type OccurrenceFields = Pick<Task, "start" | "end" | "title" | "done" | "type" | "memo" | "milestone" | "outputs" | "urgency" | "todoKind">;
 type Exception = Partial<OccurrenceFields> | null;
 export const frequencyLabels = {
   daily: "每天", everyTwoDays: "每 2 天", weekly: "每周", biweekly: "每 2 周", monthly: "每月",
@@ -99,7 +99,7 @@ export function occurrencesInRange(series: Task, from: string, to: string): Occu
 }
 
 function editPatch(base: Task, edited: Task): Partial<OccurrenceFields> {
-  const keys = ["start","end","title","status","type","memo","milestone","outputs","urgency","todoKind"] as const;
+  const keys = ["start","end","title","done","type","memo","milestone","outputs","urgency","todoKind"] as const;
   const patch: Partial<OccurrenceFields> = Object.fromEntries(keys.filter(key => key === "outputs"
     ? JSON.stringify(base.outputs ?? []) !== JSON.stringify(edited.outputs ?? [])
     : base[key] !== edited[key]).map(key => [key, edited[key]]));

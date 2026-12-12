@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://timeline-planner.blah330903.chatgpt.site">直接使用</a> ·
+  <a href="https://squitle.tzhush.top">直接使用</a> ·
   <a href="#主要功能">主要功能</a> ·
   <a href="#fork-与自定义部署">Fork 与自定义部署</a>
 </p>
@@ -25,7 +25,7 @@ SquiTLe 是一个本地优先的个人时间轴排期工具。打开网页就能
 
 ## 只想直接使用？
 
-打开 [SquiTLe 在线版](https://timeline-planner.blah330903.chatgpt.site) 即可开始，无需安装。
+打开 [SquiTLe 在线版](https://squitle.tzhush.top) 即可开始，无需安装。
 
 默认情况下，数据只保存在当前浏览器中。你可以随时导出 JSON 备份，也可以在需要时开启同步。
 
@@ -36,17 +36,18 @@ SquiTLe 是一个本地优先的个人时间轴排期工具。打开网页就能
 - 支持里程碑、依赖连线和事项产出。
 - TodoList 与时间轴共用同一份事项数据。
 - 支持撤销、重做、复制、剪切和按点击位置粘贴。
-- 一个账号可以管理多个 TimeLine。
+- 支持本地或 WebDAV 管理多个 TimeLine。
+- 自适应桌面端甘特图与移动端竖屏/横屏视图（横屏支持左侧月历 + 右侧日程双栏，或整月进度条视图）。
 - 支持中文、英文、明暗主题和外观自定义。
-- 本地保存始终可用，可选 SquiTLe 云端或 WebDAV / 坚果云同步。
+- 本地保存始终可用，内置免登录的 WebDAV / 坚果云多设备同步（官方在线版另提供 SquiTLe 云端同步）。
 
 ## 数据与隐私
 
 | 使用方式 | 数据位置 | 需要注意 |
 | --- | --- | --- |
 | 仅本地 | 当前浏览器的本地存储 | 清除浏览器数据或更换设备时不会自动迁移 |
-| SquiTLe 云端 | 官方站点的个人账号空间 | 需要登录，仅用于自己的设备同步 |
-| WebDAV / 坚果云 | 你指定的 WebDAV 文件 | 连接信息只保存在当前设备 |
+| WebDAV / 坚果云 | 你指定的 WebDAV 文件 | 无需登录任何账号即可多设备同步；连接信息仅保存在当前设备 |
+| SquiTLe 云端（官方在线版） | 官方站点 `squitle.tzhush.top` 的个人账号空间 | 官方站点的托管云同步选项 |
 
 无论使用哪种方式，都建议定期导出 JSON 备份。数据格式和冲突处理规则见 [数据与同步说明](docs/data-and-sync.md)。
 
@@ -70,9 +71,9 @@ pnpm dev
 pnpm check
 ```
 
-仅本地模式不需要数据库或账号。Fork 后不会自动获得 SquiTLe 官方云同步；如果需要账号同步，请接入自己的身份系统和数据库。
+仅本地模式与 WebDAV / 坚果云多设备同步开箱即用，无需数据库或账号系统，你可以直接在自己的多台设备间同步个人数据。
 
-仓库中包含 WebDAV 实现，但 WebDAV 代理目前仍使用官方站点的身份校验。自行部署时，需要替换这部分校验逻辑。目前也没有面向所有平台的一键部署模板。
+本开源仓库为个人自托管版本，不包含官方站点的多用户账号管理体系与生产部署配置。如果你希望在自己的 Fork 中实现多用户账号云同步，可在 `app/api/sync/*` 中接入自己的身份认证与数据库。
 
 如果公开发布自定义版本，请更换 SquiTLe 名称和 Logo，避免被误认为官方网站。
 
@@ -84,7 +85,7 @@ features/            时间轴、事项和 TodoList 等功能
 components/          共享组件和基础 UI
 lib/domain/          事项、轨道、依赖和 TodoList 规则
 lib/persistence/     数据格式、本地存储和 TimeLine 索引
-lib/sync/            云端、CloudBase 和 WebDAV 适配
+lib/sync/            云同步接口与 WebDAV 适配
 lib/presentation/    外观、布局、日期表头和国际化
 db/ + drizzle/       云端数据库定义与迁移
 tests/               核心规则回归测试

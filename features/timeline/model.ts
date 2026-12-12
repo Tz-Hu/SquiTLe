@@ -17,14 +17,9 @@ export type PasteAnchor = { documentId: string; projectId: string; rowId?: strin
 export type RenderedConnection = { key: string; edge: Dependency; from: Point; to: Point; path: string; conflicts: boolean };
 export type Schedule = { projects: Project[]; tasks: Task[]; edges: Dependency[]; tracks: TaskTrack[]; inbox: InboxItem[] };
 
-const projectPalette = Object.values(categoryDefaults);
+export const projectPalette = Object.values(categoryDefaults);
 
 export const iso = (date: Date) => format(date, "yyyy-MM-dd");
-
-export const statusForRange = (start: string, end: string): Task["status"] => {
-  const today = iso(new Date());
-  return end < today ? "已完成" : start > today ? "未开始" : "进行中";
-};
 
 export function initialProjects(): Project[] {
   return [
@@ -36,12 +31,12 @@ export function initialProjects(): Project[] {
 export function initialTasks(): Task[] {
   const today = startOfDay(new Date());
   return [
-    { id: "t1", title: "示例事项 1", projectIds: ["p1"], order: {}, type: "论文", start: iso(addDays(today, -5)), end: iso(addDays(today, 2)), status: "已完成" },
-    { id: "t2", title: "示例事项 2", projectIds: ["p1"], order: {}, type: "整理", start: iso(addDays(today, -1)), end: iso(addDays(today, 8)), status: "进行中" },
-    { id: "t3", title: "示例事项 3", projectIds: ["p1"], order: {}, type: "算法/仿真", start: iso(addDays(today, 7)), end: iso(addDays(today, 17)), status: "未开始" },
-    { id: "t4", title: "示例事项 4", projectIds: ["p1"], order: {}, type: "论文", start: iso(addDays(today, 14)), end: iso(addDays(today, 26)), status: "未开始" },
-    { id: "t5", title: "示例事项 5", projectIds: ["p2"], order: {}, type: "工程", start: iso(addDays(today, 1)), end: iso(addDays(today, 6)), status: "进行中" },
-    { id: "t6", title: "示例里程碑", projectIds: ["p2"], order: {}, type: "idea与思考", start: iso(addDays(today, 11)), end: iso(addDays(today, 11)), status: "未开始", milestone: true },
+    { id: "t1", title: "示例事项 1", projectIds: ["p1"], order: {}, type: "论文", start: iso(addDays(today, -5)), end: iso(addDays(today, 2)), done: true },
+    { id: "t2", title: "示例事项 2", projectIds: ["p1"], order: {}, type: "整理", start: iso(addDays(today, -1)), end: iso(addDays(today, 8)), done: false },
+    { id: "t3", title: "示例事项 3", projectIds: ["p1"], order: {}, type: "算法/仿真", start: iso(addDays(today, 7)), end: iso(addDays(today, 17)), done: false },
+    { id: "t4", title: "示例事项 4", projectIds: ["p1"], order: {}, type: "论文", start: iso(addDays(today, 14)), end: iso(addDays(today, 26)), done: false },
+    { id: "t5", title: "示例事项 5", projectIds: ["p2"], order: {}, type: "工程", start: iso(addDays(today, 1)), end: iso(addDays(today, 6)), done: false },
+    { id: "t6", title: "示例里程碑", projectIds: ["p2"], order: {}, type: "idea与思考", start: iso(addDays(today, 11)), end: iso(addDays(today, 11)), done: false, milestone: true },
   ];
 }
 
@@ -55,7 +50,7 @@ export const emptyTask = (projectId = "p1"): Task => ({
   type: "算法/仿真",
   start: iso(new Date()),
   end: iso(addDays(new Date(), 3)),
-  status: "未开始",
+  done: false,
 });
 
 export const duration = (task: Task) => Math.max(0, differenceInCalendarDays(new Date(task.end + "T00:00:00"), new Date(task.start + "T00:00:00")));

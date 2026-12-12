@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendDependencyOutput, dependencyIsCompleted, dependencyOutputs, pruneDependencyOutputs, transferTask, relatedDepths, hasCycle, type Task, type Dependency } from '../lib/domain/schedule.ts';
 
-const task = (id: string, project: string, order = 0): Task => ({ id, title: id, projectIds: [project], order: { [project]: order }, type: '实验', start: '2026-09-01', end: '2026-09-12', status: '未开始' });
+const task = (id: string, project: string, order = 0): Task => ({ id, title: id, projectIds: [project], order: { [project]: order }, type: '实验', start: '2026-09-01', end: '2026-09-12', done:false });
 const edge = (source: string, target: string): Dependency => ({ id: source+target, source: { taskId: source, day: 3, side: 'bottom' }, target: { taskId: target, day: 4, side: 'top' } });
 test('move preserves identity, copy isolates, share keeps one content record', () => {
   const tasks = [task('a','p1'),task('b','p2')];
@@ -44,7 +44,7 @@ test('dependency outputs reference stable source output ids',()=>{
   assert.deepEqual(pruneDependencyOutputs(appended.edges,'a',[])[0].outputIds,[]);
 });
 test('a dependency follows the completion state of its successor',()=>{
-  const tasks=[task('a','p1'),{...task('b','p1'),status:'已完成' as const}];
+  const tasks=[task('a','p1'),{...task('b','p1'),done:true}];
   assert.equal(dependencyIsCompleted(edge('a','b'),tasks),true);
   assert.equal(dependencyIsCompleted(edge('b','a'),tasks),false);
 });
